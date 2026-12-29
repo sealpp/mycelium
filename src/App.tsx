@@ -95,8 +95,21 @@ function loadWorkspace(): WorkspaceState {
     if (raw) {
       const parsed = JSON.parse(raw) as WorkspaceState;
       if (parsed && parsed.projectId) {
-        const scope = parsed.scope ?? { projectId: parsed.projectId, cwd: parsed.cwd, allowedRoots: parsed.cwd ? [parsed.cwd] : [], mode: "workspace" as const };
-        return { ...parsed, scope, nodes: parsed.nodes.map((node) => ({ ...node, messages: node.messages ?? [], scope: node.scope ?? scope })) };
+        const scope = parsed.scope ?? {
+          projectId: parsed.projectId,
+          cwd: parsed.cwd,
+          allowedRoots: parsed.cwd ? [parsed.cwd] : [],
+          mode: "workspace" as const,
+        };
+        return {
+          ...parsed,
+          scope,
+          nodes: parsed.nodes.map((node) => ({
+            ...node,
+            messages: node.messages ?? [],
+            scope: node.scope ?? scope,
+          })),
+        };
       }
     }
   } catch {
@@ -241,7 +254,7 @@ function App() {
   const [graphView, setGraphView] = useState<"map" | "outline">("map");
   const fileInputRef = useRef<HTMLInputElement>(null);
   const composerRef = useRef<HTMLTextAreaElement>(null);
-  const autoConnectAttempted = useRef(false);
+  const autoConnectedProject = useRef("");
   const selected =
     getNode(workspace.nodes, selectedId) ?? workspace.nodes[0] ?? emptyNode;
   const path =
@@ -437,7 +450,10 @@ function App() {
     try {
       const isTauri = Boolean((window as TauriWindow).__TAURI_INTERNALS__);
       const payload = isTauri
-        ? await invokeTauri<{ threadId?: string }>("codex_start", { cwd: workspace.cwd, threadId: workspace.activeThreadId || null })
+        ? await invokeTauri<{ threadId?: string }>("codex_start", {
+            cwd: workspace.cwd,
+            threadId: workspace.activeThreadId || null,
+          })
         : await (async () => {
             const response = await fetch("/api/codex/start", {
               method: "POST",
@@ -445,7 +461,10 @@ function App() {
                 "Content-Type": "application/json",
                 "X-Mycelium": "1",
               },
-                body: JSON.stringify({ cwd: workspace.cwd, threadId: workspace.activeThreadId || undefined }),
+              body: JSON.stringify({
+                cwd: workspace.cwd,
+                threadId: workspace.activeThreadId || undefined,
+              }),
             });
             if (!response.ok) throw new Error("Codex app-server unavailable");
             return response.json() as Promise<{ threadId?: string }>;
@@ -466,8 +485,14 @@ function App() {
     }
   };
   useEffect(() => {
-    if (autoConnectAttempted.current || !workspace.projectId || !workspace.cwd || runtimeStatus !== "offline") return;
-    autoConnectAttempted.current = true;
+    if (
+      !workspace.projectId ||
+      !workspace.cwd ||
+      runtimeStatus !== "offline" ||
+      autoConnectedProject.current === workspace.projectId
+    )
+      return;
+    autoConnectedProject.current = workspace.projectId;
     void connectCodex();
   }, [workspace.projectId, workspace.cwd]);
   const selectNode = (id: string) => {
@@ -518,7 +543,12 @@ function App() {
       createdAt: Date.now(),
       childrenCount: 0,
       messages: initialMessages,
-      scope: workspace.scope ?? { projectId: workspace.projectId, cwd: workspace.cwd, allowedRoots: workspace.cwd ? [workspace.cwd] : [], mode: "workspace" },
+      scope: workspace.scope ?? {
+        projectId: workspace.projectId,
+        cwd: workspace.cwd,
+        allowedRoots: workspace.cwd ? [workspace.cwd] : [],
+        mode: "workspace",
+      },
     };
     const edge: ConversationEdge | null = parentId
       ? {
@@ -742,7 +772,12 @@ function App() {
                 createdAt: Date.now(),
               },
             ],
-            scope: workspace.scope ?? { projectId: workspace.projectId, cwd: workspace.cwd, allowedRoots: workspace.cwd ? [workspace.cwd] : [], mode: "workspace" },
+            scope: workspace.scope ?? {
+              projectId: workspace.projectId,
+              cwd: workspace.cwd,
+              allowedRoots: workspace.cwd ? [workspace.cwd] : [],
+              mode: "workspace",
+            },
           });
           if (parentId)
             importedEdges.push({
@@ -771,7 +806,12 @@ function App() {
                 createdAt: Date.now(),
               },
             ],
-            scope: workspace.scope ?? { projectId: workspace.projectId, cwd: workspace.cwd, allowedRoots: workspace.cwd ? [workspace.cwd] : [], mode: "workspace" },
+            scope: workspace.scope ?? {
+              projectId: workspace.projectId,
+              cwd: workspace.cwd,
+              allowedRoots: workspace.cwd ? [workspace.cwd] : [],
+              mode: "workspace",
+            },
           });
           importedEdges.push({
             id: "edge-" + answerId,
