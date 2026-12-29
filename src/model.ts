@@ -12,6 +12,7 @@ export type ConversationMessage = {
 
 export type ProjectScope = {
   projectId: string;
+  projectIds?: string[];
   cwd: string;
   allowedRoots: string[];
   branch?: string;
@@ -27,6 +28,22 @@ export type ConceptCandidate = {
   projectId: string;
   createdAt: number;
   state: "candidate" | "linked" | "dismissed";
+  globalConceptId?: string;
+};
+
+export type GlobalConceptInstance = {
+  projectId: string;
+  nodeId: string;
+  excerpt: string;
+};
+
+export type GlobalConcept = {
+  id: string;
+  label: string;
+  aliases: string[];
+  createdAt: number;
+  updatedAt: number;
+  instances: GlobalConceptInstance[];
 };
 
 export type ConversationNode = {
@@ -42,6 +59,7 @@ export type ConversationNode = {
   turnId?: string;
   depth: number;
   selectedPassage?: string;
+  globalConceptId?: string;
   createdAt: number;
   childrenCount: number;
   mainline?: boolean;

@@ -65,6 +65,8 @@ import {
   type ProjectRecord,
   type ConversationRecord,
   type ConceptCandidate,
+  type GlobalConcept,
+  type ProjectScope,
 } from "./model";
 
 type GraphNodeData = {
@@ -76,6 +78,7 @@ type GraphNode = Node<GraphNodeData, "conversation">;
 const STORAGE_KEY = "mycelium.workspace.v4";
 const PROJECTS_KEY = "mycelium.projects.v1";
 const CONVERSATIONS_KEY = "mycelium.conversations.v2";
+const GLOBAL_CONCEPTS_KEY = "mycelium.global-concepts.v1";
 const makeId = (prefix: string) => `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 
 type TauriWindow = Window & { __TAURI_INTERNALS__?: unknown };
@@ -203,7 +206,7 @@ function buildGraphNodes(
     return {
       id: node.id,
       type: "conversation",
-      position: { x: node.depth * 145, y: row * 130 },
+      position: { x: node.depth * 230, y: row * 170 },
       data: {
         node,
         selected: node.id === selectedId,
@@ -242,6 +245,19 @@ function extractConceptLabels(text: string): string[] {
     if (labels.length >= 6) break;
   }
   return labels;
+}
+
+function buildCodexPrompt(prompt: string, scope: ProjectScope | null): string {
+  if (!scope) return prompt;
+  const roots = scope.allowedRoots.filter(Boolean);
+  const context = [
+    "[Mycelium context]",
+    `Primary workspace: ${scope.cwd || "unspecified"}`,
+    roots.length > 1 ? `Comparison roots: ${roots.join(" | ")}` : "",
+    scope.mode === "read-only" ? "Mode: read-only. Do not modify files." : "",
+    scope.mode === "comparison" ? "Mode: comparison. Keep conclusions tied to the named roots." : "",
+  ].filter(Boolean).join("\n");
+  return `${context}\n\n${prompt}`;
 }
 
 function App() {
@@ -285,6 +301,14 @@ function App() {
       }
     },
   );
+  const [globalConcepts, setGlobalConcepts] = useState<GlobalConcept[]>(() => {
+    try {
+      const parsed = JSON.parse(localStorage.getItem(GLOBAL_CONCEPTS_KEY) ?? "[]");
+      return Array.isArray(parsed) ? (parsed as GlobalConcept[]) : [];
+    } catch {
+      return [];
+    }
+  });
   const [graphView, setGraphView] = useState<"map" | "outline">("map");
   const [scopeOpen, setScopeOpen] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -367,6 +391,10 @@ function App() {
   const saveProjects = (next: ProjectRecord[]) => {
     setProjects(next);
     localStorage.setItem(PROJECTS_KEY, JSON.stringify(next));
+  };
+  const saveGlobalConcepts = (next: GlobalConcept[]) => {
+    setGlobalConcepts(next);
+    localStorage.setItem(GLOBAL_CONCEPTS_KEY, JSON.stringify(next));
   };
   const newConversation = (project: ProjectRecord) => {
     const next = createEmptyWorkspace(project.id, project.title, project.cwd);
@@ -470,8 +498,12 @@ function App() {
   const copyContext = async () => {
     const context = path
       .map(
-        (node) =>
-          node.kind.toUpperCase() + " · " + node.title + "\n" + node.body,
+        (node) => {
+          const messages = (node.messages ?? [])
+            .map((message) => `${message.role.toUpperCase()}\n${message.text}`)
+            .join("\n\n");
+          return node.kind.toUpperCase() + " · " + node.title + "\n" + (messages || node.body);
+        },
       )
       .join("\n\n");
     try {
@@ -550,20 +582,60 @@ function App() {
         node.id === id ? { ...node, ...patch } : node,
       ),
     }));
-  const updateSelectedScope = (mode: ConversationNode["scope"]["mode"], projectId = workspace.projectId, allowedRoots = workspace.scope?.allowedRoots ?? []) => {
+  const updateSelectedScope = (
+    mode: ConversationNode["scope"]["mode"],
+    comparisonProjectId?: string,
+  ) => {
     if (selected.id === emptyNode.id) return;
+    const relatedProject = comparisonProjectId
+      ? projects.find((project) => project.id === comparisonProjectId)
+      : undefined;
+    const existingProjectIds = selected.scope?.projectIds ?? workspace.scope?.projectIds ?? [];
+    const projectIds =
+      mode === "comparison"
+        ? Array.from(
+            new Set([
+              workspace.projectId,
+              ...existingProjectIds,
+              ...(relatedProject ? [relatedProject.id] : []),
+            ]),
+          )
+        : [workspace.projectId];
+    const allowedRoots =
+      mode === "comparison"
+        ? Array.from(
+            new Set([
+              workspace.cwd,
+              ...(selected.scope?.allowedRoots ?? []),
+              ...(relatedProject ? [relatedProject.cwd] : []),
+            ].filter(Boolean)),
+          )
+        : workspace.cwd
+          ? [workspace.cwd]
+          : [];
     const nextScope = {
       ...(selected.scope ?? workspace.scope ?? { projectId: workspace.projectId, cwd: workspace.cwd, allowedRoots: [], mode: "workspace" as const }),
-      projectId,
+      projectId: workspace.projectId,
+      projectIds,
+      cwd: workspace.cwd,
       allowedRoots,
       mode,
     };
     updateNode(selected.id, { scope: nextScope });
-    setWorkspace((current) => ({ ...current, scope: current.scope ? { ...current.scope, projectId, allowedRoots, mode } : nextScope }));
+    setWorkspace((current) => ({ ...current, scope: current.scope ? { ...current.scope, ...nextScope } : nextScope }));
   };
   const linkConceptCandidate = (candidate: ConceptCandidate, global = false) => {
     const source = getNode(workspace.nodes, candidate.sourceNodeId);
     if (!source) return;
+    const normalized = candidate.label.trim().toLowerCase();
+    const existingGlobal = globalConcepts.find(
+      (concept) =>
+        concept.label.trim().toLowerCase() === normalized ||
+        concept.aliases.some((alias) => alias.trim().toLowerCase() === normalized),
+    );
+    const globalConceptId = global
+      ? existingGlobal?.id ?? makeId("concept")
+      : undefined;
     const conceptId = createNode(
       "concept",
       candidate.label,
@@ -576,14 +648,69 @@ function App() {
     const conceptScope = global
       ? { projectId: "global", cwd: "", allowedRoots: [], mode: "comparison" as const }
       : source.scope;
-    updateNode(conceptId, { scope: conceptScope });
+    updateNode(conceptId, { scope: conceptScope, globalConceptId });
+    if (global) {
+      const now = Date.now();
+      const nextConcepts = existingGlobal
+        ? globalConcepts.map((concept) =>
+            concept.id === existingGlobal.id
+              ? {
+                  ...concept,
+                  updatedAt: now,
+                  aliases:
+                    concept.label.trim().toLowerCase() === normalized ||
+                    concept.aliases.some(
+                      (alias) => alias.trim().toLowerCase() === normalized,
+                    )
+                      ? concept.aliases
+                      : [...concept.aliases, candidate.label],
+                  instances: [
+                    ...concept.instances.filter(
+                      (instance) => instance.nodeId !== source.id,
+                    ),
+                    {
+                      projectId: source.scope.projectId,
+                      nodeId: source.id,
+                      excerpt: candidate.excerpt,
+                    },
+                  ],
+                }
+              : concept,
+          )
+        : [
+            ...globalConcepts,
+            {
+              id: globalConceptId ?? makeId("concept"),
+              label: candidate.label,
+              aliases: [],
+              createdAt: now,
+              updatedAt: now,
+              instances: [
+                {
+                  projectId: source.scope.projectId,
+                  nodeId: source.id,
+                  excerpt: candidate.excerpt,
+                },
+              ],
+            },
+          ];
+      saveGlobalConcepts(nextConcepts);
+    }
     setWorkspace((current) => ({
       ...current,
       conceptCandidates: (current.conceptCandidates ?? []).map((item) =>
-        item.id === candidate.id ? { ...item, state: "linked" as const } : item,
+        item.id === candidate.id
+          ? { ...item, state: "linked" as const, globalConceptId }
+          : item,
       ),
     }));
-    notify(global ? `已建立全局概念 ${candidate.label}` : `已引出概念 ${candidate.label}`);
+    notify(
+      global
+        ? existingGlobal
+          ? `已关联全局概念 ${existingGlobal.label}`
+          : `已建立全局概念 ${candidate.label}`
+        : `已引出概念 ${candidate.label}`,
+    );
   };
   const dismissConceptCandidate = (candidateId: string) =>
     setWorkspace((current) => ({
@@ -631,7 +758,7 @@ function App() {
       childrenCount: 0,
       messages: initialMessages,
       selectedPassage: selectedPassageText || undefined,
-      scope: workspace.scope ?? {
+      scope: parent?.scope ?? workspace.scope ?? {
         projectId: workspace.projectId,
         cwd: workspace.cwd,
         allowedRoots: workspace.cwd ? [workspace.cwd] : [],
@@ -706,9 +833,17 @@ function App() {
     if (!selectedPassage) return;
     const source = getNode(workspace.nodes, selectedPassage.nodeId);
     if (!source) return;
+    const label = selectedPassage.text.slice(0, 64).trim();
+    const normalized = label.toLowerCase();
+    const existingGlobal = globalConcepts.find(
+      (concept) =>
+        concept.label.toLowerCase() === normalized ||
+        concept.aliases.some((alias) => alias.toLowerCase() === normalized),
+    );
+    const globalConceptId = existingGlobal?.id ?? makeId("concept");
     const conceptId = createNode(
       "concept",
-      selectedPassage.text.slice(0, 64),
+      label,
       selectedPassage.text,
       source.id,
       "user",
@@ -730,7 +865,34 @@ function App() {
         allowedRoots: [],
         mode: "comparison",
       },
+      globalConceptId,
     });
+    const now = Date.now();
+    const nextGlobalConcepts = existingGlobal
+      ? globalConcepts.map((concept) =>
+          concept.id === existingGlobal.id
+            ? {
+                ...concept,
+                updatedAt: now,
+                instances: [
+                  ...concept.instances.filter((instance) => instance.nodeId !== source.id),
+                  { projectId: source.scope.projectId, nodeId: source.id, excerpt: selectedPassage.text },
+                ],
+              }
+            : concept,
+        )
+      : [
+          ...globalConcepts,
+          {
+            id: globalConceptId,
+            label,
+            aliases: [],
+            createdAt: now,
+            updatedAt: now,
+            instances: [{ projectId: source.scope.projectId, nodeId: source.id, excerpt: selectedPassage.text }],
+          },
+        ];
+    saveGlobalConcepts(nextGlobalConcepts);
     setSelectedPassage(null);
     notify("已沉淀为概念候选");
   };
@@ -759,6 +921,7 @@ function App() {
       });
     setBusy(true);
     setRuntimeStatus("connecting");
+    const agentPrompt = buildCodexPrompt(text, selected.scope ?? workspace.scope);
     try {
       const isTauri = Boolean((window as TauriWindow).__TAURI_INTERNALS__);
       const payload = isTauri
@@ -769,7 +932,7 @@ function App() {
             evidence?: Array<{ kind?: string; title?: string; body?: string }>;
           }>("codex_turn", {
             threadId: workspace.activeThreadId || selected.threadId || "",
-            prompt: text,
+            prompt: agentPrompt,
             cwd: workspace.cwd,
           })
         : await (async () => {
@@ -782,7 +945,7 @@ function App() {
               body: JSON.stringify({
                 threadId: workspace.activeThreadId,
                 parentNodeId: parentId,
-                prompt: text,
+                prompt: agentPrompt,
                 cwd: workspace.cwd,
               }),
             });
@@ -824,15 +987,25 @@ function App() {
           const existing = new Set((current.conceptCandidates ?? []).map((candidate) => candidate.label.toLowerCase()));
           const additions = labels
             .filter((label) => !existing.has(label.toLowerCase()))
-            .map((label) => ({
-              id: "candidate-" + Date.now() + "-" + label,
-              label,
-              excerpt: `从“${answerText.slice(0, 120)}”中识别`,
-              sourceNodeId: questionId,
-              projectId: current.projectId,
-              createdAt: Date.now(),
-              state: "candidate" as const,
-            }));
+            .map((label) => {
+              const knownConcept = globalConcepts.find(
+                (concept) =>
+                  concept.label.toLowerCase() === label.toLowerCase() ||
+                  concept.aliases.some((alias) => alias.toLowerCase() === label.toLowerCase()),
+              );
+              return {
+                id: "candidate-" + Date.now() + "-" + label,
+                label,
+                excerpt: knownConcept
+                  ? `可能关联全局概念 ${knownConcept.label}`
+                  : `从“${answerText.slice(0, 120)}”中识别`,
+                sourceNodeId: questionId,
+                projectId: current.projectId,
+                createdAt: Date.now(),
+                state: "candidate" as const,
+                globalConceptId: knownConcept?.id,
+              };
+            });
           return additions.length ? { ...current, conceptCandidates: [...(current.conceptCandidates ?? []), ...additions] } : current;
         });
       }
@@ -1043,9 +1216,58 @@ function App() {
         )
         .slice(0, 8)
     : [];
+  const globalSearchResults = searchQuery.trim()
+    ? globalConcepts
+        .filter((concept) =>
+          [concept.label, ...concept.aliases]
+            .join(" ")
+            .toLowerCase()
+            .includes(searchQuery.trim().toLowerCase()),
+        )
+        .slice(0, 4)
+    : [];
+  const openGlobalConcept = (concept: GlobalConcept) => {
+    const currentNode = workspace.nodes.find(
+      (node) => node.globalConceptId === concept.id,
+    );
+    if (currentNode) {
+      selectNode(currentNode.id);
+      setSearchQuery("");
+      return;
+    }
+    const instance = concept.instances.find((item) =>
+      conversations.some(
+        (conversation) =>
+          conversation.projectId === item.projectId &&
+          conversation.workspace.nodes.some((node) => node.id === item.nodeId),
+      ),
+    );
+    if (!instance) {
+      notify(`全局概念 ${concept.label} 还没有可打开的项目实例`);
+      return;
+    }
+    const conversation = conversations.find(
+      (item) =>
+        item.projectId === instance.projectId &&
+        item.workspace.nodes.some((node) => node.id === instance.nodeId),
+    );
+    if (conversation) {
+      setWorkspace(conversation.workspace);
+      setSelectedId(instance.nodeId);
+      setSearchQuery("");
+      setRuntimeStatus("offline");
+    }
+  };
   const currentScope = selected.scope ?? workspace.scope;
   const scopeFolder = currentScope?.cwd || workspace.cwd || "未选择工作目录";
-  const scopeModeLabel = currentScope?.mode === "read-only" ? "只读" : currentScope?.mode === "comparison" ? "比较" : "工作区";
+  const scopeModeLabel = currentScope?.mode === "read-only"
+    ? "只读"
+    : currentScope?.mode === "comparison"
+      ? `比较${(currentScope.projectIds?.length ?? 0) > 1 ? ` · ${currentScope.projectIds?.length} 项目` : ""}`
+      : "工作区";
+  const selectedGlobalConcept = selected.globalConceptId
+    ? globalConcepts.find((concept) => concept.id === selected.globalConceptId)
+    : undefined;
 
   return (
     <div className="mycelium-app">
@@ -1296,7 +1518,7 @@ function App() {
             </button>
           </div>
         </div>
-        {searchResults.length ? (
+        {searchResults.length || globalSearchResults.length ? (
           <div className="search-results-popover">
             {searchResults.map((node) => (
               <button
@@ -1313,6 +1535,19 @@ function App() {
                 <span>
                   <strong>{node.title}</strong>
                   <small>{node.excerpt}</small>
+                </span>
+              </button>
+            ))}
+            {globalSearchResults.map((concept) => (
+              <button
+                type="button"
+                key={concept.id}
+                onClick={() => openGlobalConcept(concept)}
+              >
+                <span className="search-kind kind-global">GLOBAL</span>
+                <span>
+                  <strong>{concept.label}</strong>
+                  <small>{concept.instances.length} 个项目实例</small>
                 </span>
               </button>
             ))}
@@ -1444,6 +1679,7 @@ function App() {
                 <span className="context-chip context-mode">{scopeModeLabel}</span>
                 {selected.threadId || workspace.activeThreadId ? <span className="context-chip context-thread"><span className="live-dot" /> thread</span> : null}
                 {selected.selectedPassage ? <span className="context-chip context-passage" title={selected.selectedPassage}>选中文本</span> : null}
+                {selectedGlobalConcept ? <span className="context-chip context-global" title={selectedGlobalConcept.label}><Network size={12} aria-hidden="true" /> {selectedGlobalConcept.instances.length} 项目关联</span> : null}
               </div>
               <button type="button" className="context-settings-button" onClick={() => setScopeOpen((current) => !current)} aria-expanded={scopeOpen}>
                 <Settings2 size={13} aria-hidden="true" /> 范围
@@ -1462,7 +1698,7 @@ function App() {
                   <div className="scope-related">
                     <span>关联另一个项目</span>
                     {projects.filter((project) => project.id !== workspace.projectId).slice(0, 3).map((project) => (
-                      <button type="button" key={project.id} onClick={() => updateSelectedScope("comparison", project.id, [project.cwd])}><Terminal size={12} aria-hidden="true" /> {project.title}</button>
+                      <button type="button" key={project.id} onClick={() => updateSelectedScope("comparison", project.id)}><Terminal size={12} aria-hidden="true" /> {project.title}</button>
                     ))}
                   </div>
                 ) : null}
@@ -1553,6 +1789,7 @@ function App() {
                 </div>
               ) : graphView === "map" ? (
                 <ReactFlow
+                  key={workspace.nodes.length}
                   nodes={flowNodes}
                   edges={flowEdges}
                   nodeTypes={graphNodeTypes}
