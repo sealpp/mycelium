@@ -118,9 +118,22 @@ impl RunningCodex {
     }
 }
 
+fn resolve_codex_binary() -> String {
+    if let Ok(path) = std::env::var("MYCELIUM_CODEX_BIN") {
+        if !path.trim().is_empty() { return path; }
+    }
+    if cfg!(windows) {
+        if let Ok(output) = Command::new("powershell.exe").args(["-NoProfile", "-Command", "(Get-Command codex.exe -ErrorAction SilentlyContinue).Source"]).output() {
+            let path = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+            if !path.is_empty() { return path; }
+        }
+        "codex.exe".to_owned()
+    } else { "codex".to_owned() }
+}
+
 fn start_process(cwd: &str) -> Result<RunningCodex, String> {
-    let binary = if cfg!(windows) { "codex.exe" } else { "codex" };
-    let mut child = Command::new(binary).args(["app-server", "--stdio"]).current_dir(cwd).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().map_err(|error| format!("无法启动 Codex app-server: {error}"))?;
+    let binary = resolve_codex_binary();
+    let mut child = Command::new(&binary).args(["app-server", "--stdio"]).current_dir(cwd).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().map_err(|error| format!("无法启动 Codex app-server ({binary}): {error}"))?;
     let stdin = child.stdin.take().ok_or_else(|| "Codex stdin 不可用".to_owned())?;
     let stdout = child.stdout.take().ok_or_else(|| "Codex stdout 不可用".to_owned())?;
     Ok(RunningCodex { child, stdin, stdout: BufReader::new(stdout), next_id: 1, thread_id: None })
