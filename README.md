@@ -14,7 +14,7 @@ Mycelium（脉络）是一个以项目代码为锚点的探索式理解助手。
 
 ## 规划中的 MVP
 
-第一阶段围绕一个代码仓库形成可靠闭环，包含 Git 导入、符号和引用索引、局部探索、带证据回答、探索分支保存以及 Markdown 和 JSON 导出。之后再加入概念沉淀、跨项目比较、陈旧检测和 Agent 接入。
+第一阶段先围绕外部 AI 对话形成可靠闭环。用户从一个问题开始，在 ChatGPT Desktop、Codex 或其他客户端中获得回答，再把回答和新的问题保存成多级分叉节点。Mycelium 负责主线、分支、回顾、掌握状态和代码证据入口，暂时不实现新的复杂 Agent。
 
 ## 仓库结构
 
@@ -27,7 +27,7 @@ Mycelium（脉络）是一个以项目代码为锚点的探索式理解助手。
     npm install
     npm run dev
 
-打开 Vite 输出的本地地址即可体验 Explore 工作台。当前原型使用 BackDesk 的本地 fixture 展示代码锚点、局部关系图、证据解释、Scatter 风格的 term branch、探索轨迹、Context Manifest 和候选概念审核状态。
+打开 Vite 输出的本地地址即可体验 Fork Explorer。当前原型使用 BackDesk 的本地 fixture 展示多级对话分叉树、主线回顾、分支清单、Outline 视图、搜索、外部客户端分支提示、回答粘贴和代码证据入口。
 
 参考仓库只存放在被忽略的 refs/ 目录，不会进入公开仓库历史或发布资产。
 

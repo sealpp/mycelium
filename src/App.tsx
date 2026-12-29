@@ -71,6 +71,7 @@ import {
   type Node,
   type NodeProps,
 } from "@xyflow/react";
+import ForkExplorer from "./ForkExplorer";
 
 type NodeKind = "symbol" | "module" | "concept" | "evidence" | "question";
 
@@ -781,7 +782,7 @@ function CommandPalette({
   );
 }
 
-function App() {
+function EvidenceWorkspace({ onOpenForks }: { onOpenForks: () => void }) {
   const [nodes, setNodes, onNodesChange] =
     useNodesState<KnowledgeNode>(graphNodes);
   const [edges, , onEdgesChange] = useEdgesState(graphEdges);
@@ -1154,6 +1155,13 @@ function App() {
             <span className="branch-pill">
               <GitBranch size={13} aria-hidden="true" /> agent-backend
             </span>
+            <button
+              type="button"
+              className="toolbar-button"
+              onClick={onOpenForks}
+            >
+              <GitBranch size={14} aria-hidden="true" /> Fork map
+            </button>
             <button
               type="button"
               className="toolbar-button"
@@ -1825,6 +1833,16 @@ function App() {
       </AnimatePresence>
     </div>
   );
+}
+
+function App() {
+  const [surface, setSurface] = useState<"forks" | "evidence">("forks");
+
+  if (surface === "forks") {
+    return <ForkExplorer onOpenEvidence={() => setSurface("evidence")} />;
+  }
+
+  return <EvidenceWorkspace onOpenForks={() => setSurface("forks")} />;
 }
 
 export default App;
