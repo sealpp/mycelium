@@ -40,6 +40,13 @@ Mycelium（脉络）是一个以项目代码为锚点的探索式理解助手。
 
 Windows 可执行文件输出在 src-tauri/target/release/mycelium.exe。安装包构建还需要 WiX 网络下载，无法下载时可以直接使用这个 exe。
 
+快速迭代使用固定的本地制品目录，不制作安装包：
+
+    npm run desktop:build-latest
+    npm run desktop:run-latest
+
+最终运行文件固定为 artifacts/latest/Mycelium.exe。每次 build-latest 会停止正在运行的 Mycelium，重新构建桌面程序并覆盖这个文件。
+
 ## 本地准备
 
     git clone git@github.com:sealpp/mycelium.git

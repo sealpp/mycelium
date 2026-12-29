@@ -27,6 +27,8 @@ mycelium 是面向项目代码的探索式理解助手。公开仓库只保存�
 - .agents/ 用于项目级代理能力和自动化说明。没有明确需求时，不添加未使用的技能或脚本。
 - 用户在中国大陆。访问国外网站时按实际连通性决定是否使用本机 127.0.0.1:7890 代理，不把代理设为所有请求的默认值。
 
+本地桌面迭代统一使用 artifacts/latest/Mycelium.exe，通过 npm run desktop:build-latest 覆盖，不制作安装包。
+
 ## 当前状态
 
 仓库当前包含一个基于 React、TypeScript、Vite 和 React Flow 的 Fork Explorer 前端 MVP 原型。公开仓库的 README 只描述可运行的项目边界，内部仓库维护需求基线、技术方案、研究资料、集成架构、Prompt 和路线图。
