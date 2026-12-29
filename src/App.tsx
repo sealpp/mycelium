@@ -5,6 +5,7 @@ import {
   useState,
   type ChangeEvent,
   type FormEvent,
+  type ReactNode,
 } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import {
@@ -32,6 +33,7 @@ import {
   Settings2,
   Sparkles,
   Terminal,
+  X,
   type LucideIcon,
 } from "lucide-react";
 import {
@@ -180,7 +182,11 @@ function App() {
   const [toast, setToast] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
+  const [projectPickerOpen, setProjectPickerOpen] = useState(false);
+  const [customProjectPath, setCustomProjectPath] = useState("");
+  const [graphView, setGraphView] = useState<"map" | "outline">("map");
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const composerRef = useRef<HTMLTextAreaElement>(null);
   const selected = getNode(workspace.nodes, selectedId) ?? workspace.nodes[0];
   const path = getPath(workspace.nodes, selected.id);
   const openBranches = workspace.nodes.filter(
@@ -231,6 +237,60 @@ function App() {
   const notify = (message: string) => {
     setToast(message);
     window.setTimeout(() => setToast(null), 2600);
+  };
+  const startWorkspace = (
+    title: string,
+    cwd: string,
+    rootQuestion = "开始一段新的探索",
+  ) => {
+    const rootId = "root-" + Date.now();
+    const root: ConversationNode = {
+      id: rootId,
+      parentId: null,
+      kind: "root",
+      title: rootQuestion,
+      body: "在下方输入你要问 Codex 的第一个问题。",
+      excerpt: "新的 Codex 对话",
+      status: "open",
+      source: "user",
+      depth: 0,
+      createdAt: Date.now(),
+      childrenCount: 0,
+      mainline: true,
+    };
+    const next: WorkspaceState = {
+      id: "workspace-" + Date.now(),
+      title,
+      cwd,
+      runtime: "offline",
+      activeThreadId: "",
+      nodes: [root],
+      edges: [],
+      activeNodeId: rootId,
+    };
+    setWorkspace(next);
+    setSelectedId(rootId);
+    setRuntimeStatus("offline");
+    setComposer("");
+    setProjectPickerOpen(false);
+    notify(title + " 已准备好，输入第一个问题即可开始");
+    window.setTimeout(() => composerRef.current?.focus(), 80);
+  };
+  const startEmptySession = () =>
+    startWorkspace(workspace.title, workspace.cwd, "开始一段新的探索");
+  const copyContext = async () => {
+    const context = path
+      .map(
+        (node) =>
+          node.kind.toUpperCase() + " · " + node.title + "\n" + node.body,
+      )
+      .join("\n\n");
+    try {
+      await navigator.clipboard.writeText(context);
+      notify("当前路径已复制");
+    } catch {
+      notify("浏览器拒绝访问剪贴板");
+    }
   };
   const connectCodex = async () => {
     if (runtimeStatus !== "offline") return;
@@ -510,7 +570,11 @@ function App() {
             <small>conversation graph for codex</small>
           </div>
         </div>
-        <button type="button" className="workspace-picker">
+        <button
+          type="button"
+          className="workspace-picker"
+          onClick={() => setProjectPickerOpen(true)}
+        >
           <span className="runtime-dot" /> {workspace.title}
           <ChevronDown size={14} aria-hidden="true" />
         </button>
@@ -562,7 +626,7 @@ function App() {
           <button
             type="button"
             aria-label="新建会话"
-            onClick={() => notify("新会话会通过 Codex thread/start 创建")}
+            onClick={startEmptySession}
           >
             <Plus size={14} aria-hidden="true" />
           </button>
@@ -685,7 +749,7 @@ function App() {
                 <button
                   type="button"
                   className="secondary-button"
-                  onClick={() => notify("已复制当前节点上下文")}
+                  onClick={() => void copyContext()}
                 >
                   <Copy size={14} aria-hidden="true" /> Copy context
                 </button>
@@ -775,6 +839,7 @@ function App() {
                 <span>cwd: {workspace.cwd}</span>
               </div>
               <textarea
+                ref={composerRef}
                 value={composer}
                 onChange={(event) => setComposer(event.target.value)}
                 placeholder="继续追问当前节点，Codex 会在同一个工作区里处理…"
@@ -809,39 +874,71 @@ function App() {
                 <h2>分支阅读图</h2>
               </div>
               <div className="graph-panel-tabs">
-                <button type="button" className="is-active">
+                <button
+                  type="button"
+                  className={graphView === "map" ? "is-active" : ""}
+                  onClick={() => setGraphView("map")}
+                >
                   <Network size={14} aria-hidden="true" /> Map
                 </button>
                 <button
                   type="button"
-                  onClick={() => notify("Outline 视图会共享同一棵图")}
+                  className={graphView === "outline" ? "is-active" : ""}
+                  onClick={() => setGraphView("outline")}
                 >
                   <LayoutList size={14} aria-hidden="true" /> Outline
                 </button>
               </div>
             </div>
             <div className="graph-canvas">
-              <ReactFlow
-                nodes={flowNodes}
-                edges={flowEdges}
-                nodeTypes={graphNodeTypes}
-                onNodesChange={onFlowNodesChange}
-                onEdgesChange={onFlowEdgesChange}
-                onNodeClick={(_, node) => selectNode(node.id)}
-                fitView
-                fitViewOptions={{ padding: 0.18 }}
-                nodesConnectable={false}
-                minZoom={0.45}
-                maxZoom={1.45}
-              >
-                <Background
-                  variant={BackgroundVariant.Dots}
-                  gap={22}
-                  size={1}
-                  color="#27354b"
-                />
-                <Controls showInteractive={false} position="bottom-right" />
-              </ReactFlow>
+              {graphView === "map" ? (
+                <ReactFlow
+                  nodes={flowNodes}
+                  edges={flowEdges}
+                  nodeTypes={graphNodeTypes}
+                  onNodesChange={onFlowNodesChange}
+                  onEdgesChange={onFlowEdgesChange}
+                  onNodeClick={(_, node) => selectNode(node.id)}
+                  fitView
+                  fitViewOptions={{ padding: 0.18 }}
+                  nodesConnectable={false}
+                  minZoom={0.45}
+                  maxZoom={1.45}
+                >
+                  <Background
+                    variant={BackgroundVariant.Dots}
+                    gap={22}
+                    size={1}
+                    color="#27354b"
+                  />
+                  <Controls showInteractive={false} position="bottom-right" />
+                </ReactFlow>
+              ) : (
+                <div className="outline-view">
+                  {workspace.nodes.map((node) => (
+                    <button
+                      type="button"
+                      key={node.id}
+                      className={
+                        node.id === selected.id
+                          ? "outline-row is-active"
+                          : "outline-row"
+                      }
+                      style={{ paddingLeft: 14 + node.depth * 24 }}
+                      onClick={() => selectNode(node.id)}
+                    >
+                      <span className={"outline-kind kind-" + node.kind}>
+                        {kindMeta[node.kind].label}
+                      </span>
+                      <span>
+                        <strong>{node.title}</strong>
+                        <small>{node.excerpt}</small>
+                      </span>
+                      <ArrowRight size={13} aria-hidden="true" />
+                    </button>
+                  ))}
+                </div>
+              )}
             </div>
             <div className="graph-footer">
               <span>
@@ -854,6 +951,116 @@ function App() {
           </aside>
         </div>
       </main>
+      {projectPickerOpen ? (
+        <div
+          className="project-modal-backdrop"
+          role="presentation"
+          onMouseDown={() => setProjectPickerOpen(false)}
+        >
+          <div
+            className="project-modal"
+            role="dialog"
+            aria-modal="true"
+            aria-label="选择项目工作区"
+            onMouseDown={(event) => event.stopPropagation()}
+          >
+            <div className="modal-header">
+              <div>
+                <span className="eyebrow">WORKSPACE</span>
+                <h2>选择要对话的项目</h2>
+              </div>
+              <button
+                type="button"
+                className="icon-button"
+                onClick={() => setProjectPickerOpen(false)}
+                aria-label="关闭"
+              >
+                <X size={16} aria-hidden="true" />
+              </button>
+            </div>
+            <div className="project-options">
+              <button
+                type="button"
+                onClick={() =>
+                  startWorkspace(
+                    "BackDesk Runtime",
+                    "C:\\mine\\codes\\BackDesk",
+                    "从 BackDesk 开始探索",
+                  )
+                }
+              >
+                <Terminal size={16} aria-hidden="true" />
+                <span>
+                  <strong>BackDesk Runtime</strong>
+                  <small>C:\\mine\\codes\\BackDesk</small>
+                </span>
+                <ArrowRight size={14} aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  startWorkspace(
+                    "edy",
+                    "C:\\mine\\codes\\edy",
+                    "从 edy 开始探索",
+                  )
+                }
+              >
+                <FolderOpen size={16} aria-hidden="true" />
+                <span>
+                  <strong>edy</strong>
+                  <small>C:\\mine\\codes\\edy</small>
+                </span>
+                <ArrowRight size={14} aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  startWorkspace(
+                    "mycelium",
+                    "C:\\mine\\codes\\mycelium",
+                    "从 mycelium 开始探索",
+                  )
+                }
+              >
+                <Network size={16} aria-hidden="true" />
+                <span>
+                  <strong>mycelium</strong>
+                  <small>C:\\mine\\codes\\mycelium</small>
+                </span>
+                <ArrowRight size={14} aria-hidden="true" />
+              </button>
+            </div>
+            <div className="custom-project">
+              <label htmlFor="custom-project-path">其他工作目录</label>
+              <div>
+                <input
+                  id="custom-project-path"
+                  value={customProjectPath}
+                  onChange={(event) => setCustomProjectPath(event.target.value)}
+                  placeholder="例如 C:\\mine\\codes\\edy"
+                />
+                <button
+                  type="button"
+                  disabled={!customProjectPath.trim()}
+                  onClick={() =>
+                    startWorkspace(
+                      customProjectPath
+                        .trim()
+                        .split(/[\\\\/]/)
+                        .pop() || "Custom workspace",
+                      customProjectPath.trim(),
+                      "开始新的项目探索",
+                    )
+                  }
+                >
+                  开始
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      ) : null}
       <AnimatePresence>
         {toast ? (
           <motion.div
