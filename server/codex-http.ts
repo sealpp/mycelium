@@ -65,6 +65,25 @@ function eventTurnId(event: CodexAppServerEvent): string {
   );
 }
 
+type CodexEvidence = { kind: "command" | "file"; title: string; body: string };
+
+function evidenceFromItem(value: unknown): CodexEvidence | null {
+  const item = object(value);
+  const type = text(item.type);
+  if (type === "commandExecution" || type === "CommandExecution") {
+    const command = text(item.command) || "Codex command";
+    const output = text(item.aggregatedOutput);
+    const exitCode = typeof item.exitCode === "number" ? ` · exit ${item.exitCode}` : "";
+    return { kind: "command", title: command.slice(0, 120), body: `${output.slice(0, 400)}${exitCode}` };
+  }
+  if (type === "fileChange" || type === "FileChange") {
+    const changes = Array.isArray(item.changes) ? item.changes : [];
+    const paths = changes.map((change) => text(object(change).path)).filter(Boolean).slice(0, 8);
+    return { kind: "file", title: paths.length ? paths.join(", ") : "文件变更", body: `Codex ${text(item.status) || "更新"} 了 ${paths.length || "若干"} 个文件` };
+  }
+  return null;
+}
+
 function pickWindowsFolder(): Promise<string> {
   return new Promise((resolve, reject) => {
     if (process.platform !== "win32") return reject(new Error("当前系统没有可用的原生目录选择器"));
@@ -84,9 +103,10 @@ function waitForTurn(
   client: CodexAppServerClient,
   threadId: string,
   expectedTurnId?: string,
-): Promise<{ answer: string; turnId?: string }> {
+): Promise<{ answer: string; turnId?: string; evidence: CodexEvidence[] }> {
   return new Promise((resolve) => {
     let answer = "";
+    const evidence: CodexEvidence[] = [];
     let settled = false;
     let timer: ReturnType<typeof setTimeout>;
     const unsubscribe = client.onEvent((event) => {
@@ -95,6 +115,10 @@ function waitForTurn(
       if (expectedTurnId && turnId && turnId !== expectedTurnId) return;
       if (event.method === "item/agentMessage/delta")
         answer += text(object(event.params).delta);
+      if (event.method === "item/completed") {
+        const itemEvidence = evidenceFromItem(object(event.params).item);
+        if (itemEvidence && !evidence.some((item) => item.title === itemEvidence.title && item.kind === itemEvidence.kind)) evidence.push(itemEvidence);
+      }
       if (event.method === "turn/completed" || event.method === "turn/failed")
         finish(turnId);
     });
@@ -103,7 +127,7 @@ function waitForTurn(
       settled = true;
       unsubscribe();
       clearTimeout(timer);
-      resolve({ answer, turnId: turnId || expectedTurnId });
+      resolve({ answer, turnId: turnId || expectedTurnId, evidence });
     };
     timer = setTimeout(() => finish(), 120_000);
   });
@@ -173,6 +197,7 @@ export function codexApiMiddleware(): (
             answer: result.answer,
             threadId: activeThreadId,
             turnId: result.turnId,
+            evidence: result.evidence,
           });
         }
         if (req.method === "POST" && url.pathname === "/api/codex/fork") {

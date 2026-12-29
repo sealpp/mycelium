@@ -64,6 +64,7 @@ import {
   type WorkspaceState,
   type ProjectRecord,
   type ConversationRecord,
+  type ConceptCandidate,
 } from "./model";
 
 type GraphNodeData = {
@@ -75,6 +76,7 @@ type GraphNode = Node<GraphNodeData, "conversation">;
 const STORAGE_KEY = "mycelium.workspace.v4";
 const PROJECTS_KEY = "mycelium.projects.v1";
 const CONVERSATIONS_KEY = "mycelium.conversations.v2";
+const makeId = (prefix: string) => `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 
 type TauriWindow = Window & { __TAURI_INTERNALS__?: unknown };
 
@@ -106,14 +108,16 @@ function loadWorkspace(): WorkspaceState {
           allowedRoots: parsed.cwd ? [parsed.cwd] : [],
           mode: "workspace" as const,
         };
+        const rawNodes = Array.isArray(parsed.nodes) ? parsed.nodes : [];
         return {
           ...parsed,
-          scope,
-          nodes: parsed.nodes.map((node) => ({
+          nodes: rawNodes.map((node) => ({
             ...node,
             messages: node.messages ?? [],
             scope: node.scope ?? scope,
           })),
+          scope,
+          conceptCandidates: parsed.conceptCandidates ?? [],
         };
       }
     }
@@ -227,6 +231,19 @@ function buildGraphEdges(edges: ConversationEdge[]): Edge[] {
   }));
 }
 
+function extractConceptLabels(text: string): string[] {
+  const ignored = new Set(["Codex", "OpenAI", "The", "This", "That", "When", "From", "With", "For"]);
+  const labels: string[] = [];
+  const pattern = /`([^`]{2,80})`|\b[A-Z][A-Za-z0-9_.:/-]{1,32}\b/g;
+  for (const match of text.matchAll(pattern)) {
+    const label = (match[1] ?? match[0]).trim();
+    if (ignored.has(label) || label.length < 2 || labels.includes(label)) continue;
+    labels.push(label);
+    if (labels.length >= 6) break;
+  }
+  return labels;
+}
+
 function App() {
   const [workspace, setWorkspace] = useState<WorkspaceState>(() =>
     loadWorkspace(),
@@ -269,6 +286,7 @@ function App() {
     },
   );
   const [graphView, setGraphView] = useState<"map" | "outline">("map");
+  const [scopeOpen, setScopeOpen] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const composerRef = useRef<HTMLTextAreaElement>(null);
   const autoConnectedProject = useRef("");
@@ -282,6 +300,9 @@ function App() {
   const masteredCount = workspace.nodes.filter(
     (node) => node.status === "mastered",
   ).length;
+  const conceptCandidates = (workspace.conceptCandidates ?? []).filter(
+    (candidate) => candidate.state === "candidate",
+  );
   const graphNodes = useMemo(
     () => buildGraphNodes(workspace.nodes, selected.id),
     [workspace.nodes, selected.id],
@@ -290,8 +311,10 @@ function App() {
     () => buildGraphEdges(workspace.edges),
     [workspace.edges],
   );
-  const [flowNodes, , onFlowNodesChange] = useNodesState<GraphNode>(graphNodes);
-  const [flowEdges, , onFlowEdgesChange] = useEdgesState(graphEdges);
+  const [flowNodes, setFlowNodes, onFlowNodesChange] = useNodesState<GraphNode>(graphNodes);
+  const [flowEdges, setFlowEdges, onFlowEdgesChange] = useEdgesState(graphEdges);
+  useEffect(() => setFlowNodes(graphNodes), [graphNodes, setFlowNodes]);
+  useEffect(() => setFlowEdges(graphEdges), [graphEdges, setFlowEdges]);
 
   useEffect(() => {
     localStorage.setItem(
@@ -351,6 +374,7 @@ function App() {
     setSelectedId("");
     setComposer("");
     setRuntimeStatus("offline");
+    autoConnectedProject.current = "";
     setSearchQuery("");
     setExpandedProjects((current) =>
       current.includes(project.id) ? current : [...current, project.id],
@@ -457,11 +481,11 @@ function App() {
       notify("浏览器拒绝访问剪贴板");
     }
   };
-  const connectCodex = async () => {
-    if (runtimeStatus !== "offline") return;
+  const connectCodex = async (): Promise<string | null> => {
+    if (runtimeStatus !== "offline") return workspace.activeThreadId || null;
     if (!workspace.cwd) {
       notify("请先在左侧项目视图选择工作目录");
-      return;
+      return null;
     }
     setRuntimeStatus("connecting");
     try {
@@ -493,12 +517,15 @@ function App() {
       }));
       setRuntimeStatus("connected");
       notify("Codex 已连接，后续问题会在同一 workspace 中继续");
+      return payload.threadId ?? workspace.activeThreadId ?? null;
     } catch (error) {
       setRuntimeStatus("offline");
+      autoConnectedProject.current = "";
       notify(
         "Codex 连接失败: " +
           (error instanceof Error ? error.message : String(error)),
       );
+      return null;
     }
   };
   useEffect(() => {
@@ -521,6 +548,48 @@ function App() {
       ...current,
       nodes: current.nodes.map((node) =>
         node.id === id ? { ...node, ...patch } : node,
+      ),
+    }));
+  const updateSelectedScope = (mode: ConversationNode["scope"]["mode"], projectId = workspace.projectId, allowedRoots = workspace.scope?.allowedRoots ?? []) => {
+    if (selected.id === emptyNode.id) return;
+    const nextScope = {
+      ...(selected.scope ?? workspace.scope ?? { projectId: workspace.projectId, cwd: workspace.cwd, allowedRoots: [], mode: "workspace" as const }),
+      projectId,
+      allowedRoots,
+      mode,
+    };
+    updateNode(selected.id, { scope: nextScope });
+    setWorkspace((current) => ({ ...current, scope: current.scope ? { ...current.scope, projectId, allowedRoots, mode } : nextScope }));
+  };
+  const linkConceptCandidate = (candidate: ConceptCandidate, global = false) => {
+    const source = getNode(workspace.nodes, candidate.sourceNodeId);
+    if (!source) return;
+    const conceptId = createNode(
+      "concept",
+      candidate.label,
+      candidate.excerpt,
+      source.id,
+      "codex",
+      "open",
+      [{ id: "message-" + Date.now(), role: "assistant", text: candidate.excerpt, createdAt: Date.now() }],
+    );
+    const conceptScope = global
+      ? { projectId: "global", cwd: "", allowedRoots: [], mode: "comparison" as const }
+      : source.scope;
+    updateNode(conceptId, { scope: conceptScope });
+    setWorkspace((current) => ({
+      ...current,
+      conceptCandidates: (current.conceptCandidates ?? []).map((item) =>
+        item.id === candidate.id ? { ...item, state: "linked" as const } : item,
+      ),
+    }));
+    notify(global ? `已建立全局概念 ${candidate.label}` : `已引出概念 ${candidate.label}`);
+  };
+  const dismissConceptCandidate = (candidateId: string) =>
+    setWorkspace((current) => ({
+      ...current,
+      conceptCandidates: (current.conceptCandidates ?? []).map((item) =>
+        item.id === candidateId ? { ...item, state: "dismissed" as const } : item,
       ),
     }));
   const appendMessage = (
@@ -546,7 +615,7 @@ function App() {
     initialMessages: ConversationMessage[] = [],
     selectedPassageText = "",
   ) => {
-    const id = "node-" + Date.now();
+    const id = makeId("node");
     const parent = parentId ? getNode(workspace.nodes, parentId) : undefined;
     const node: ConversationNode = {
       id,
@@ -697,6 +766,7 @@ function App() {
             answer?: string;
             threadId?: string;
             turnId?: string;
+            evidence?: Array<{ kind?: string; title?: string; body?: string }>;
           }>("codex_turn", {
             threadId: workspace.activeThreadId || selected.threadId || "",
             prompt: text,
@@ -721,33 +791,68 @@ function App() {
               answer?: string;
               threadId?: string;
               turnId?: string;
+              evidence?: Array<{ kind?: string; title?: string; body?: string }>;
             }>;
           })();
       const answerPayload = payload as {
         answer?: string;
         threadId?: string;
         turnId?: string;
+        evidence?: Array<{ kind?: string; title?: string; body?: string }>;
       };
+      const answerText = answerPayload.answer ?? "Codex 返回了空回答。";
       appendMessage(
         questionId,
         {
           id: "message-" + (payload.turnId ?? Date.now()),
           role: "assistant",
-          text: answerPayload.answer ?? "Codex 返回了空回答。",
+          text: answerText,
           turnId: answerPayload.turnId,
           createdAt: Date.now(),
         },
         {
           status: "answered",
-          body: answerPayload.answer ?? "Codex 返回了空回答。",
-          excerpt: (answerPayload.answer ?? "Codex 返回了空回答。").slice(
-            0,
-            100,
-          ),
+          body: answerText,
+          excerpt: answerText.slice(0, 100),
           threadId: answerPayload.threadId ?? workspace.activeThreadId,
           turnId: answerPayload.turnId,
         },
       );
+      const labels = extractConceptLabels(answerText);
+      if (labels.length) {
+        setWorkspace((current) => {
+          const existing = new Set((current.conceptCandidates ?? []).map((candidate) => candidate.label.toLowerCase()));
+          const additions = labels
+            .filter((label) => !existing.has(label.toLowerCase()))
+            .map((label) => ({
+              id: "candidate-" + Date.now() + "-" + label,
+              label,
+              excerpt: `从“${answerText.slice(0, 120)}”中识别`,
+              sourceNodeId: questionId,
+              projectId: current.projectId,
+              createdAt: Date.now(),
+              state: "candidate" as const,
+            }));
+          return additions.length ? { ...current, conceptCandidates: [...(current.conceptCandidates ?? []), ...additions] } : current;
+        });
+      }
+      if (answerPayload.evidence?.length) {
+        answerPayload.evidence.slice(0, 6).forEach((item) => {
+          const title = item.title?.trim() || (item.kind === "file" ? "文件变更" : "Codex 命令");
+          const body = item.body?.trim() || "Codex 已完成这项工作";
+          createNode(
+            "evidence",
+            title.slice(0, 72),
+            body,
+            questionId,
+            "codex",
+            "answered",
+            [{ id: makeId("message"), role: "tool", text: body, createdAt: Date.now() }],
+          );
+        });
+        setSelectedId(questionId);
+        setWorkspace((current) => ({ ...current, activeNodeId: questionId }));
+      }
       setRuntimeStatus("connected");
     } catch {
       updateNode(questionId, { status: "open" });
@@ -938,6 +1043,9 @@ function App() {
         )
         .slice(0, 8)
     : [];
+  const currentScope = selected.scope ?? workspace.scope;
+  const scopeFolder = currentScope?.cwd || workspace.cwd || "未选择工作目录";
+  const scopeModeLabel = currentScope?.mode === "read-only" ? "只读" : currentScope?.mode === "comparison" ? "比较" : "工作区";
 
   return (
     <div className="mycelium-app">
@@ -1329,6 +1437,37 @@ function App() {
                 </div>
               ) : null}
             </div>
+            <div className="context-preview" aria-label="发送上下文">
+              <div className="context-preview-main">
+                <span className="context-chip" title={scopeFolder}><FolderOpen size={12} aria-hidden="true" /> {scopeFolder.split(/[\\/]/).filter(Boolean).pop() ?? scopeFolder}</span>
+                <span className="context-chip"><Network size={12} aria-hidden="true" /> {path.length ? `${path.length} 层路径` : "根节点"}</span>
+                <span className="context-chip context-mode">{scopeModeLabel}</span>
+                {selected.threadId || workspace.activeThreadId ? <span className="context-chip context-thread"><span className="live-dot" /> thread</span> : null}
+                {selected.selectedPassage ? <span className="context-chip context-passage" title={selected.selectedPassage}>选中文本</span> : null}
+              </div>
+              <button type="button" className="context-settings-button" onClick={() => setScopeOpen((current) => !current)} aria-expanded={scopeOpen}>
+                <Settings2 size={13} aria-hidden="true" /> 范围
+              </button>
+            </div>
+            {scopeOpen ? (
+              <div className="scope-popover">
+                <div className="scope-popover-heading"><strong>当前上下文</strong><span>{selected.title}</span></div>
+                <code>{scopeFolder}</code>
+                <div className="scope-mode-row">
+                  {([["workspace", "工作区"], ["read-only", "只读"], ["comparison", "比较"]] as const).map(([mode, label]) => (
+                    <button type="button" key={mode} className={currentScope?.mode === mode ? "is-active" : ""} onClick={() => updateSelectedScope(mode)}>{label}</button>
+                  ))}
+                </div>
+                {projects.filter((project) => project.id !== workspace.projectId).length ? (
+                  <div className="scope-related">
+                    <span>关联另一个项目</span>
+                    {projects.filter((project) => project.id !== workspace.projectId).slice(0, 3).map((project) => (
+                      <button type="button" key={project.id} onClick={() => updateSelectedScope("comparison", project.id, [project.cwd])}><Terminal size={12} aria-hidden="true" /> {project.title}</button>
+                    ))}
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
             <form className="composer" onSubmit={handleSubmit}>
               <div className="composer-header">
                 <span>
@@ -1344,7 +1483,7 @@ function App() {
                 placeholder="继续追问当前节点，Codex 会在同一个工作区里处理…"
                 aria-label="向 Codex 提问"
                 rows={3}
-                disabled={!workspace.projectId || busy}
+                disabled={!workspace.projectId || busy || runtimeStatus === "connecting"}
               />
               <div className="composer-footer">
                 <span>
@@ -1353,7 +1492,7 @@ function App() {
                 </span>
                 <button
                   type="submit"
-                  disabled={!workspace.projectId || !composer.trim() || busy}
+                  disabled={!workspace.projectId || !composer.trim() || busy || runtimeStatus === "connecting"}
                 >
                   {busy ? (
                     <LoaderCircle
@@ -1392,6 +1531,20 @@ function App() {
                 </button>
               </div>
             </div>
+            {conceptCandidates.length ? (
+              <div className="concept-candidate-strip">
+                <div className="candidate-strip-heading"><span><Sparkles size={12} aria-hidden="true" /> 新概念</span><small>{conceptCandidates.length} 个待整理</small></div>
+                <div className="candidate-list">
+                  {conceptCandidates.slice(0, 5).map((candidate) => (
+                    <div className="candidate-chip" key={candidate.id}>
+                      <button type="button" className="candidate-link" title={candidate.excerpt} onClick={() => linkConceptCandidate(candidate)}>{candidate.label}</button>
+                      <button type="button" className="candidate-global" title="建立跨项目概念" onClick={() => linkConceptCandidate(candidate, true)}><Network size={11} aria-hidden="true" /></button>
+                      <button type="button" className="candidate-dismiss" aria-label={`忽略 ${candidate.label}`} onClick={() => dismissConceptCandidate(candidate.id)}><X size={11} aria-hidden="true" /></button>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            ) : null}
             <div className="graph-canvas">
               {workspace.nodes.length === 0 ? (
                 <div className="graph-empty">

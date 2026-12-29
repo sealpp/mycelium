@@ -46,10 +46,19 @@ struct CodexStartResult {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
+struct CodexEvidence {
+    kind: &'static str,
+    title: String,
+    body: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 struct CodexTurnResult {
     answer: String,
     thread_id: String,
     turn_id: Option<String>,
+    evidence: Vec<CodexEvidence>,
 }
 
 fn value_string(value: &Value, key: &str) -> Option<String> {
@@ -58,6 +67,23 @@ fn value_string(value: &Value, key: &str) -> Option<String> {
 
 fn nested_id(value: &Value) -> Option<String> {
     value_string(value, "id").or_else(|| value.get("thread").and_then(|thread| value_string(thread, "id")))
+}
+
+fn evidence_from_item(item: &Value) -> Option<CodexEvidence> {
+    let item_type = value_string(item, "type").unwrap_or_default();
+    if item_type == "commandExecution" || item_type == "CommandExecution" {
+        let command = value_string(item, "command").unwrap_or_else(|| "Codex command".to_owned());
+        let output = value_string(item, "aggregatedOutput").unwrap_or_default();
+        let exit = item.get("exitCode").and_then(Value::as_i64).map(|code| format!(" · exit {code}")).unwrap_or_default();
+        return Some(CodexEvidence { kind: "command", title: command.chars().take(120).collect(), body: format!("{}{}", output.chars().take(400).collect::<String>(), exit) });
+    }
+    if item_type == "fileChange" || item_type == "FileChange" {
+        let paths: Vec<String> = item.get("changes").and_then(Value::as_array).map(|changes| changes.iter().filter_map(|change| value_string(change, "path")).take(8).collect()).unwrap_or_default();
+        let title = if paths.is_empty() { "文件变更".to_owned() } else { paths.join(", ") };
+        let status = value_string(item, "status").unwrap_or_else(|| "更新".to_owned());
+        return Some(CodexEvidence { kind: "file", title, body: format!("Codex {status} 了 {} 个文件", paths.len().max(1)) });
+    }
+    None
 }
 
 impl RunningCodex {
@@ -97,6 +123,7 @@ impl RunningCodex {
         self.stdin.flush().map_err(|error| format!("无法刷新 Codex turn: {error}"))?;
         let mut turn_id = None;
         let mut answer = String::new();
+        let mut evidence = Vec::new();
         loop {
             let mut line = String::new();
             let size = self.stdout.read_line(&mut line).map_err(|error| format!("无法读取 Codex turn: {error}"))?;
@@ -111,12 +138,19 @@ impl RunningCodex {
                 let params = message.get("params").unwrap_or(&Value::Null);
                 if value_string(params, "threadId").as_deref() == Some(thread_id) { if let Some(delta) = value_string(params, "delta") { answer.push_str(&delta); } }
             }
+            if message.get("method").and_then(Value::as_str) == Some("item/completed") {
+                if let Some(item) = message.get("params").and_then(|params| params.get("item")) {
+                    if let Some(item_evidence) = evidence_from_item(item) {
+                        if !evidence.iter().any(|existing: &CodexEvidence| existing.title == item_evidence.title && existing.kind == item_evidence.kind) { evidence.push(item_evidence); }
+                    }
+                }
+            }
             if message.get("method").and_then(Value::as_str) == Some("turn/completed") || message.get("method").and_then(Value::as_str) == Some("turn/failed") {
                 let params = message.get("params").unwrap_or(&Value::Null);
                 if value_string(params, "threadId").as_deref() == Some(thread_id) { turn_id = turn_id.or_else(|| value_string(params, "turnId")).or_else(|| params.get("turn").and_then(|turn| value_string(turn, "id"))); break; }
             }
         }
-        Ok(CodexTurnResult { answer, thread_id: thread_id.to_owned(), turn_id })
+        Ok(CodexTurnResult { answer, thread_id: thread_id.to_owned(), turn_id, evidence })
     }
 }
 

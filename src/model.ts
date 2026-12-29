@@ -19,6 +19,16 @@ export type ProjectScope = {
   mode: "workspace" | "read-only" | "comparison";
 };
 
+export type ConceptCandidate = {
+  id: string;
+  label: string;
+  excerpt: string;
+  sourceNodeId: string;
+  projectId: string;
+  createdAt: number;
+  state: "candidate" | "linked" | "dismissed";
+};
+
 export type ConversationNode = {
   id: string;
   parentId: string | null;
@@ -56,11 +66,12 @@ export type WorkspaceState = {
   edges: ConversationEdge[];
   activeNodeId: string;
   scope: ProjectScope | null;
+  conceptCandidates: ConceptCandidate[];
 };
 
 export function createEmptyWorkspace(projectId: string, title: string, cwd: string): WorkspaceState {
   const scope = { projectId, cwd, allowedRoots: cwd ? [cwd] : [], mode: "workspace" as const };
-  return { id: "workspace-" + Date.now(), projectId, title, cwd, runtime: "offline", activeThreadId: "", nodes: [], edges: [], activeNodeId: "", scope };
+  return { id: "workspace-" + Date.now(), projectId, title, cwd, runtime: "offline", activeThreadId: "", nodes: [], edges: [], activeNodeId: "", scope, conceptCandidates: [] };
 }
 
 export function getNode(nodes: ConversationNode[], id: string): ConversationNode | undefined { return nodes.find((node) => node.id === id); }
