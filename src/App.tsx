@@ -422,6 +422,7 @@ function App() {
   };
   const connectCodex = async () => {
     if (runtimeStatus !== "offline") return;
+    if (!workspace.cwd) { notify("请先在左侧项目视图选择工作目录"); return; }
     setRuntimeStatus("connecting");
     try {
       const isTauri = Boolean((window as TauriWindow).__TAURI_INTERNALS__);

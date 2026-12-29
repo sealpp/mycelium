@@ -132,6 +132,7 @@ fn resolve_codex_binary() -> String {
 }
 
 fn start_process(cwd: &str) -> Result<RunningCodex, String> {
+    if !std::path::Path::new(cwd).is_dir() { return Err(format!("工作目录不存在: {cwd}")); }
     let binary = resolve_codex_binary();
     let mut child = Command::new(&binary).args(["app-server", "--stdio"]).current_dir(cwd).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().map_err(|error| format!("无法启动 Codex app-server ({binary}): {error}"))?;
     let stdin = child.stdin.take().ok_or_else(|| "Codex stdin 不可用".to_owned())?;
