@@ -2,7 +2,9 @@
 
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
 
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -135,53 +137,48 @@ fn resolve_codex_binary() -> String {
 fn start_process(cwd: &str) -> Result<RunningCodex, String> {
     if !std::path::Path::new(cwd).is_dir() { return Err(format!("工作目录不存在: {cwd}")); }
     let binary = resolve_codex_binary();
-    let mut child = Command::new(&binary).args(["app-server", "--stdio"]).current_dir(cwd).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().map_err(|error| format!("无法启动 Codex app-server ({binary}): {error}"))?;
+    let mut command = Command::new(&binary);
+    command.args(["app-server", "--stdio"]).current_dir(cwd).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+    #[cfg(windows)]
+    command.creation_flags(0x08000000);
+    let mut child = command.spawn().map_err(|error| format!("无法启动 Codex app-server ({binary}): {error}"))?;
     let stdin = child.stdin.take().ok_or_else(|| "Codex stdin 不可用".to_owned())?;
     let stdout = child.stdout.take().ok_or_else(|| "Codex stdout 不可用".to_owned())?;
     Ok(RunningCodex { child, stdin, stdout: BufReader::new(stdout), next_id: 1, thread_id: None })
 }
 
 #[tauri::command]
-fn pick_workspace(app: AppHandle) -> Option<String> {
-    app.dialog().file().set_title("选择 Mycelium 工作目录").blocking_pick_folder().map(|path| path.to_string())
+async fn pick_workspace(app: AppHandle) -> Option<String> {
+    tauri::async_runtime::spawn_blocking(move || app.dialog().file().set_title("选择 Mycelium 工作目录").blocking_pick_folder().map(|path| path.to_string())).await.ok().flatten()
 }
 
 #[tauri::command]
-fn codex_status(state: State<'_, CodexState>) -> CodexStatus {
+fn codex_status(state: State<'_, Arc<CodexState>>) -> CodexStatus {
     let process = state.process.lock().expect("Codex state lock poisoned");
     CodexStatus { connected: process.is_some(), thread_id: process.as_ref().and_then(|process| process.thread_id.clone()), transport: "codex-app-server" }
 }
 
 #[tauri::command(rename_all = "camelCase")]
-fn codex_start(cwd: String, state: State<'_, CodexState>) -> Result<CodexStartResult, String> {
-    let mut process = start_process(&cwd)?;
-    process.initialize()?;
-    let result = process.send("thread/start", json!({ "cwd": cwd }))?;
-    let thread_id = nested_id(&result).ok_or_else(|| "Codex 没有返回 threadId".to_owned())?;
-    process.thread_id = Some(thread_id.clone());
-    *state.process.lock().map_err(|_| "Codex state lock poisoned".to_owned())? = Some(process);
-    Ok(CodexStartResult { thread_id })
+async fn codex_start(cwd: String, state: State<'_, Arc<CodexState>>) -> Result<CodexStartResult, String> {
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || { let mut process = start_process(&cwd)?; process.initialize()?; let result = process.send("thread/start", json!({ "cwd": cwd }))?; let thread_id = nested_id(&result).ok_or_else(|| "Codex 没有返回 threadId".to_owned())?; process.thread_id = Some(thread_id.clone()); *state.process.lock().map_err(|_| "Codex state lock poisoned".to_owned())? = Some(process); Ok(CodexStartResult { thread_id }) }).await.map_err(|error| format!("Codex 启动任务失败: {error}"))?
 }
 
 #[tauri::command(rename_all = "camelCase")]
-fn codex_turn(thread_id: String, prompt: String, state: State<'_, CodexState>) -> Result<CodexTurnResult, String> {
-    let mut process = state.process.lock().map_err(|_| "Codex state lock poisoned".to_owned())?.take().ok_or_else(|| "Codex 尚未连接".to_owned())?;
-    let result = process.turn(&thread_id, &prompt);
-    *state.process.lock().map_err(|_| "Codex state lock poisoned".to_owned())? = Some(process);
-    result
+async fn codex_turn(thread_id: String, prompt: String, state: State<'_, Arc<CodexState>>) -> Result<CodexTurnResult, String> {
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || { let mut process = state.process.lock().map_err(|_| "Codex state lock poisoned".to_owned())?.take().ok_or_else(|| "Codex 尚未连接".to_owned())?; let result = process.turn(&thread_id, &prompt); *state.process.lock().map_err(|_| "Codex state lock poisoned".to_owned())? = Some(process); result }).await.map_err(|error| format!("Codex turn 任务失败: {error}"))?
 }
 
 #[tauri::command(rename_all = "camelCase")]
-fn codex_fork(thread_id: String, last_turn_id: String, state: State<'_, CodexState>) -> Result<Value, String> {
-    let mut process = state.process.lock().map_err(|_| "Codex state lock poisoned".to_owned())?.take().ok_or_else(|| "Codex 尚未连接".to_owned())?;
-    let result = process.send("thread/fork", json!({ "threadId": thread_id, "lastTurnId": last_turn_id, "excludeTurns": true }));
-    *state.process.lock().map_err(|_| "Codex state lock poisoned".to_owned())? = Some(process);
-    result
+async fn codex_fork(thread_id: String, last_turn_id: String, state: State<'_, Arc<CodexState>>) -> Result<Value, String> {
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || { let mut process = state.process.lock().map_err(|_| "Codex state lock poisoned".to_owned())?.take().ok_or_else(|| "Codex 尚未连接".to_owned())?; let result = process.send("thread/fork", json!({ "threadId": thread_id, "lastTurnId": last_turn_id, "excludeTurns": true })); *state.process.lock().map_err(|_| "Codex state lock poisoned".to_owned())? = Some(process); result }).await.map_err(|error| format!("Codex fork 任务失败: {error}"))?
 }
 
 #[tauri::command]
 fn desktop_info() -> serde_json::Value { serde_json::json!({ "host": "tauri", "nativeWorkspacePicker": true, "codexRuntime": "app-server" }) }
 
 fn main() {
-    tauri::Builder::default().manage(CodexState::default()).plugin(tauri_plugin_dialog::init()).invoke_handler(tauri::generate_handler![pick_workspace, desktop_info, codex_status, codex_start, codex_turn, codex_fork]).run(tauri::generate_context!()).expect("error while running Mycelium");
+    tauri::Builder::default().manage(Arc::new(CodexState::default())).plugin(tauri_plugin_dialog::init()).invoke_handler(tauri::generate_handler![pick_workspace, desktop_info, codex_status, codex_start, codex_turn, codex_fork]).run(tauri::generate_context!()).expect("error while running Mycelium");
 }
