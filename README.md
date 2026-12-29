@@ -27,7 +27,7 @@ Mycelium（脉络）是一个以项目代码为锚点的探索式理解助手。
     npm install
     npm run dev
 
-打开 Vite 输出的本地地址即可体验 Mycelium 工作台。当前原型使用 BackDesk 的本地 fixture 展示聊天、对话分叉图、主线回顾、分支清单、搜索和代码证据入口。点击 Codex bridge 可以直接启动本机 Codex app-server。
+打开 Vite 输出的本地地址即可体验 Mycelium 工作台。启动后没有内置项目和样例，会先显示项目导航。选择本地项目目录后，再创建或恢复入口对话。聊天、对话分叉图、主线回顾、分支清单、搜索和代码证据都在同一工作区内。点击 Codex bridge 可以直接启动本机 Codex app-server。
 
 参考仓库只存放在被忽略的 refs/ 目录，不会进入公开仓库历史或发布资产。
 
