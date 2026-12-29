@@ -3,6 +3,7 @@ import { spawn } from "node:child_process";
 import {
   CodexAppServerClient,
   type CodexAppServerEvent,
+  type CodexAppServerRequest,
   type JsonValue,
 } from "./codex-app-server";
 
@@ -66,6 +67,7 @@ function eventTurnId(event: CodexAppServerEvent): string {
 }
 
 type CodexEvidence = { kind: "command" | "file"; title: string; body: string };
+type PendingApproval = { requestId: string | number; method: string; params: JsonObject };
 
 function evidenceFromItem(value: unknown): CodexEvidence | null {
   const item = object(value);
@@ -140,6 +142,16 @@ export function codexApiMiddleware(): (
 ) => void {
   const client = new CodexAppServerClient();
   let activeThreadId: string | undefined;
+  let pendingApproval: PendingApproval | null = null;
+  client.onRequest((request: CodexAppServerRequest) => {
+    if (
+      request.method === "item/commandExecution/requestApproval" ||
+      request.method === "item/fileChange/requestApproval" ||
+      request.method === "item/tool/requestUserInput"
+    ) {
+      pendingApproval = { requestId: request.id, method: request.method, params: object(request.params) };
+    }
+  });
   return (req, res, next) => {
     const url = new URL(req.url ?? "/", "http://127.0.0.1");
     if (!url.pathname.startsWith("/api/")) return next();
@@ -153,6 +165,24 @@ export function codexApiMiddleware(): (
             transport: "codex-app-server",
             threadId: activeThreadId,
           });
+        if (req.method === "GET" && url.pathname === "/api/codex/approval") {
+          if (!pendingApproval) return respond(res, 200, null);
+          return respond(res, 200, {
+            requestId: pendingApproval.requestId,
+            kind: pendingApproval.method.includes("fileChange") ? "fileChange" : pendingApproval.method.includes("tool/") ? "userInput" : "command",
+            ...pendingApproval.params,
+          });
+        }
+        if (req.method === "POST" && url.pathname === "/api/codex/approval") {
+          const body = await readBody(req);
+          const decision = text(body.decision);
+          if (!pendingApproval) return respond(res, 409, { error: "当前没有待处理的 approval" });
+          if (!["accept", "acceptForSession", "decline", "cancel"].includes(decision)) return respond(res, 400, { error: "未知的 approval decision" });
+          const request = pendingApproval;
+          pendingApproval = null;
+          client.respond(request.requestId, { decision });
+          return respond(res, 200, { accepted: true });
+        }
         if (req.method === "POST" && url.pathname === "/api/workspaces/pick") {
           const cwd = await pickWindowsFolder();
           return respond(res, 200, cwd ? { cwd, title: cwd.split(/[\\/]/).filter(Boolean).pop() || cwd } : { cancelled: true });

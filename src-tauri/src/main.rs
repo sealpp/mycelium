@@ -2,7 +2,7 @@
 
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
 
@@ -28,6 +28,25 @@ impl Drop for RunningCodex {
 #[derive(Default)]
 struct CodexState {
     process: Mutex<Option<RunningCodex>>,
+    approval: Arc<ApprovalBroker>,
+}
+
+#[derive(Default)]
+struct ApprovalBroker {
+    pending: Mutex<Option<ApprovalView>>,
+    decision: Mutex<Option<String>>,
+    wake: Condvar,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ApprovalView {
+    request_id: u64,
+    kind: String,
+    item_id: Option<String>,
+    command: Option<String>,
+    reason: Option<String>,
+    cwd: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -115,7 +134,7 @@ impl RunningCodex {
         self.notify("initialized", json!({}))
     }
 
-    fn turn(&mut self, thread_id: &str, prompt: &str) -> Result<CodexTurnResult, String> {
+    fn turn(&mut self, thread_id: &str, prompt: &str, approval: Arc<ApprovalBroker>) -> Result<CodexTurnResult, String> {
         let request_id = self.next_id;
         self.next_id += 1;
         let request = json!({ "jsonrpc": "2.0", "id": request_id, "method": "turn/start", "params": { "threadId": thread_id, "input": [{ "type": "text", "text": prompt }] } });
@@ -133,6 +152,37 @@ impl RunningCodex {
                 if let Some(error) = message.get("error") { return Err(value_string(error, "message").unwrap_or_else(|| "Codex turn 失败".to_owned())); }
                 turn_id = message.get("result").and_then(|result| value_string(result, "turnId")).or_else(|| message.get("result").and_then(|result| result.get("turn")).and_then(|turn| value_string(turn, "id")));
                 continue;
+            }
+            if let Some(server_request_id) = message.get("id").and_then(Value::as_u64) {
+                if let Some(method) = message.get("method").and_then(Value::as_str) {
+                    if matches!(method, "item/commandExecution/requestApproval" | "item/fileChange/requestApproval" | "item/tool/requestUserInput") {
+                        let params = message.get("params").unwrap_or(&Value::Null);
+                        let kind = match method {
+                            "item/fileChange/requestApproval" => "fileChange",
+                            "item/tool/requestUserInput" => "userInput",
+                            _ => "command",
+                        };
+                        let view = ApprovalView {
+                            request_id: server_request_id,
+                            kind: kind.to_owned(),
+                            item_id: value_string(params, "itemId"),
+                            command: value_string(params, "command"),
+                            reason: value_string(params, "reason"),
+                            cwd: value_string(params, "cwd"),
+                        };
+                        *approval.pending.lock().map_err(|_| "Codex approval state lock poisoned".to_owned())? = Some(view);
+                        let mut decision = approval.decision.lock().map_err(|_| "Codex approval decision lock poisoned".to_owned())?;
+                        while decision.is_none() {
+                            decision = approval.wake.wait(decision).map_err(|_| "Codex approval wait failed".to_owned())?;
+                        }
+                        let choice = decision.take().unwrap_or_else(|| "decline".to_owned());
+                        *approval.pending.lock().map_err(|_| "Codex approval state lock poisoned".to_owned())? = None;
+                        let response = json!({ "jsonrpc": "2.0", "id": server_request_id, "result": { "decision": choice } });
+                        writeln!(self.stdin, "{}", response).map_err(|error| format!("无法发送 Codex approval: {error}"))?;
+                        self.stdin.flush().map_err(|error| format!("无法刷新 Codex approval: {error}"))?;
+                        continue;
+                    }
+                }
             }
             if message.get("method").and_then(Value::as_str) == Some("item/agentMessage/delta") {
                 let params = message.get("params").unwrap_or(&Value::Null);
@@ -201,7 +251,29 @@ async fn codex_start(cwd: String, thread_id: Option<String>, state: State<'_, Ar
 #[tauri::command(rename_all = "camelCase")]
 async fn codex_turn(thread_id: String, prompt: String, state: State<'_, Arc<CodexState>>) -> Result<CodexTurnResult, String> {
     let state = state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || { let mut process = state.process.lock().map_err(|_| "Codex state lock poisoned".to_owned())?.take().ok_or_else(|| "Codex 尚未连接".to_owned())?; let result = process.turn(&thread_id, &prompt); *state.process.lock().map_err(|_| "Codex state lock poisoned".to_owned())? = Some(process); result }).await.map_err(|error| format!("Codex turn 任务失败: {error}"))?
+    let approval = state.approval.clone();
+    tauri::async_runtime::spawn_blocking(move || { let mut process = state.process.lock().map_err(|_| "Codex state lock poisoned".to_owned())?.take().ok_or_else(|| "Codex 尚未连接".to_owned())?; let result = process.turn(&thread_id, &prompt, approval); *state.process.lock().map_err(|_| "Codex state lock poisoned".to_owned())? = Some(process); result }).await.map_err(|error| format!("Codex turn 任务失败: {error}"))?
+}
+
+#[tauri::command]
+fn codex_pending_approval(state: State<'_, Arc<CodexState>>) -> Option<ApprovalView> {
+    state.approval.pending.lock().ok().and_then(|pending| pending.clone())
+}
+
+#[tauri::command]
+fn codex_approval(decision: String, state: State<'_, Arc<CodexState>>) -> Result<(), String> {
+    if !matches!(decision.as_str(), "accept" | "acceptForSession" | "decline" | "cancel") {
+        return Err("未知的 Codex approval decision".to_owned());
+    }
+    let mut pending = state.approval.pending.lock().map_err(|_| "Codex approval state lock poisoned".to_owned())?;
+    if pending.is_none() {
+        return Err("当前没有待处理的 approval".to_owned());
+    }
+    let mut slot = state.approval.decision.lock().map_err(|_| "Codex approval decision lock poisoned".to_owned())?;
+    *slot = Some(decision);
+    pending.take();
+    state.approval.wake.notify_one();
+    Ok(())
 }
 
 #[tauri::command(rename_all = "camelCase")]
@@ -214,5 +286,5 @@ async fn codex_fork(thread_id: String, last_turn_id: String, state: State<'_, Ar
 fn desktop_info() -> serde_json::Value { serde_json::json!({ "host": "tauri", "nativeWorkspacePicker": true, "codexRuntime": "app-server" }) }
 
 fn main() {
-    tauri::Builder::default().manage(Arc::new(CodexState::default())).plugin(tauri_plugin_dialog::init()).invoke_handler(tauri::generate_handler![pick_workspace, desktop_info, codex_status, codex_start, codex_turn, codex_fork]).run(tauri::generate_context!()).expect("error while running Mycelium");
+    tauri::Builder::default().manage(Arc::new(CodexState::default())).plugin(tauri_plugin_dialog::init()).invoke_handler(tauri::generate_handler![pick_workspace, desktop_info, codex_status, codex_start, codex_turn, codex_fork, codex_pending_approval, codex_approval]).run(tauri::generate_context!()).expect("error while running Mycelium");
 }

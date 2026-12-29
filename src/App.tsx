@@ -247,6 +247,14 @@ function extractConceptLabels(text: string): string[] {
   return labels;
 }
 
+function compactTitle(value: string, maxLength = 42): string {
+  const normalized = value.replace(/\s+/g, " " ).trim();
+  const firstSentence = normalized.split(/[。！？!?;\n]/)[0]?.trim() || normalized;
+  return firstSentence.length <= maxLength
+    ? firstSentence
+    : firstSentence.slice(0, maxLength - 1).trimEnd() + "…";
+}
+
 function buildCodexPrompt(prompt: string, scope: ProjectScope | null): string {
   if (!scope) return prompt;
   const roots = scope.allowedRoots.filter(Boolean);
@@ -278,6 +286,13 @@ function App() {
     messageId: string;
   } | null>(null);
   const [busy, setBusy] = useState(false);
+  const [pendingApproval, setPendingApproval] = useState<{
+    requestId: string | number;
+    kind: string;
+    command?: string;
+    reason?: string;
+    cwd?: string;
+  } | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
   const [sidebarView, setSidebarView] = useState<"projects" | "recent">(
     "projects",
@@ -387,6 +402,48 @@ function App() {
     setToast(message);
     window.setTimeout(() => setToast(null), 2600);
   };
+  const readPendingApproval = async () => {
+    try {
+      const isTauri = Boolean((window as TauriWindow).__TAURI_INTERNALS__);
+      const payload = isTauri
+        ? await invokeTauri<typeof pendingApproval>("codex_pending_approval", {})
+        : await (async () => {
+            const response = await fetch("/api/codex/approval", { headers: { "X-Mycelium": "1" } });
+            return response.ok ? ((await response.json()) as typeof pendingApproval) : null;
+          })();
+      setPendingApproval(payload);
+    } catch {
+      setPendingApproval(null);
+    }
+  };
+  const decideApproval = async (decision: "accept" | "acceptForSession" | "decline" | "cancel") => {
+    try {
+      const isTauri = Boolean((window as TauriWindow).__TAURI_INTERNALS__);
+      if (isTauri) {
+        await invokeTauri("codex_approval", { decision });
+      } else {
+        const response = await fetch("/api/codex/approval", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "X-Mycelium": "1" },
+          body: JSON.stringify({ decision }),
+        });
+        if (!response.ok) throw new Error("approval unavailable");
+      }
+      setPendingApproval(null);
+      notify(decision === "decline" || decision === "cancel" ? "已拒绝 Codex 操作" : "已允许 Codex 操作");
+    } catch (error) {
+      notify(error instanceof Error ? error.message : "无法提交 approval");
+    }
+  };
+  useEffect(() => {
+    if (!busy) {
+      setPendingApproval(null);
+      return;
+    }
+    void readPendingApproval();
+    const timer = window.setInterval(() => void readPendingApproval(), 450);
+    return () => window.clearInterval(timer);
+  }, [busy]);
   const activeProject = projects.find(
     (project) => project.id === workspace.projectId,
   );
@@ -821,7 +878,7 @@ function App() {
     if (!source) return;
     createNode(
       "question",
-      selectedPassage.text.slice(0, 64),
+      compactTitle(selectedPassage.text),
       "围绕这段回答继续探索：\n\n" + selectedPassage.text,
       source.id,
       "user",
@@ -843,7 +900,7 @@ function App() {
     if (!selectedPassage) return;
     const source = getNode(workspace.nodes, selectedPassage.nodeId);
     if (!source) return;
-    const label = selectedPassage.text.slice(0, 64).trim();
+    const label = compactTitle(selectedPassage.text);
     const normalized = label.toLowerCase();
     const existingGlobal = globalConcepts.find(
       (concept) =>
@@ -920,7 +977,7 @@ function App() {
     };
     const questionId = parentId
       ? selected.id
-      : createNode("root", text.slice(0, 64), text, null, "user", "working", [
+      : createNode("root", compactTitle(text), text, null, "user", "working", [
           questionMessage,
         ]);
     if (parentId)
@@ -1671,6 +1728,18 @@ function App() {
                   </motion.article>
                 ))
               )}
+              {pendingApproval ? (
+                <div className="approval-card" role="alert">
+                  <div className="approval-card-heading"><AlertCircle size={16} aria-hidden="true" /><strong>Codex 等待授权</strong><span>{pendingApproval.kind === "fileChange" ? "文件变更" : pendingApproval.kind === "userInput" ? "工具输入" : "命令执行"}</span></div>
+                  {pendingApproval.command ? <code>{pendingApproval.command}</code> : null}
+                  {pendingApproval.reason ? <p>{pendingApproval.reason}</p> : null}
+                  <div className="approval-card-actions">
+                    <button type="button" className="approval-decline" onClick={() => void decideApproval("decline")}>拒绝</button>
+                    <button type="button" className="approval-accept-session" onClick={() => void decideApproval("acceptForSession")}>本次会话允许</button>
+                    <button type="button" className="approval-accept" onClick={() => void decideApproval("accept")}>允许一次</button>
+                  </div>
+                </div>
+              ) : null}
               {selected.kind === "question" &&
               selected.status !== "answered" ? (
                 <div className="waiting-card">

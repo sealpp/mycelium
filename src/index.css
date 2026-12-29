@@ -945,6 +945,25 @@ kbd {
   color: #9f91be;
   font-size: 10px;
 }
+.approval-card {
+  margin: 12px 0;
+  padding: 12px;
+  border: 1px solid rgba(243, 200, 129, 0.58);
+  border-radius: 9px;
+  background: linear-gradient(145deg, rgba(72, 53, 29, 0.72), rgba(40, 31, 21, 0.86));
+  color: #f3d6a5;
+  box-shadow: 0 0 0 1px rgba(243, 200, 129, 0.08);
+}
+.approval-card-heading { display: flex; align-items: center; gap: 7px; color: #ffe5b8; font-size: 11px; }
+.approval-card-heading svg { color: #f3c881; }
+.approval-card-heading span { margin-left: auto; color: #c19d67; font-family: var(--mono); font-size: 8px; }
+.approval-card code { display: block; margin-top: 9px; padding: 7px; border-radius: 5px; background: rgba(8, 14, 22, 0.48); color: #f7e5c6; font-family: var(--mono); font-size: 9px; line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; }
+.approval-card p { margin: 8px 0 0; color: #d7bc8f; font-size: 10px; line-height: 1.45; }
+.approval-card-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+.approval-card-actions button { min-height: 28px; padding: 0 9px; border: 1px solid #80653f; border-radius: 6px; background: #382a1c; color: #f5dfbd; font-size: 9px; }
+.approval-card-actions button:hover { border-color: #f3c881; background: #4c3822; color: white; }
+.approval-card-actions .approval-decline { color: #ffb3b3; border-color: rgba(255, 137, 137, 0.42); }
+.approval-card-actions .approval-accept { background: #6c5129; border-color: #d5a85f; color: #fff1d4; }
 .composer {
   flex: 0 0 auto;
   margin: 0 14px 14px;

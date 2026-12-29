@@ -25,6 +25,12 @@ export type CodexAppServerEvent = {
   params?: JsonValue;
 };
 
+export type CodexAppServerRequest = {
+  id: string | number;
+  method: string;
+  params?: JsonValue;
+};
+
 export type CodexUserInput = {
   type: "text" | "image" | "localImage" | "audio" | "localAudio";
   text?: string;
@@ -64,6 +70,7 @@ export class CodexAppServerClient {
   private requestId = 0;
   private readonly pending = new Map<string | number, PendingRequest>();
   private readonly listeners = new Set<(event: CodexAppServerEvent) => void>();
+  private readonly requestListeners = new Set<(request: CodexAppServerRequest) => void>();
   private started = false;
 
   constructor(options: CodexClientOptions = {}) {
@@ -124,6 +131,16 @@ export class CodexAppServerClient {
   onEvent(listener: (event: CodexAppServerEvent) => void): () => void {
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);
+  }
+
+  onRequest(listener: (request: CodexAppServerRequest) => void): () => void {
+    this.requestListeners.add(listener);
+    return () => this.requestListeners.delete(listener);
+  }
+
+  respond(id: string | number, result: JsonValue): void {
+    if (!this.process) throw new Error("Codex app-server is not running");
+    this.process.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, result }) + "\n");
   }
 
   isRunning(): boolean {
@@ -225,6 +242,15 @@ export class CodexAppServerClient {
         params?: JsonValue;
       };
     } catch {
+      return;
+    }
+    if (message.id !== undefined && message.method) {
+      const request: CodexAppServerRequest = {
+        id: message.id,
+        method: message.method,
+        params: message.params,
+      };
+      for (const listener of this.requestListeners) listener(request);
       return;
     }
     if (message.id !== undefined) {
