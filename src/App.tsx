@@ -274,6 +274,7 @@ function App() {
   );
   const [selectedId, setSelectedId] = useState(workspace.activeNodeId);
   const [composer, setComposer] = useState("");
+  const [lastPrompt, setLastPrompt] = useState("");
   const [runtimeStatus, setRuntimeStatus] = useState<
     "offline" | "connecting" | "connected"
   >("offline");
@@ -969,6 +970,7 @@ function App() {
     event.preventDefault();
     const text = composer.trim();
     if (!text || busy) return;
+    setLastPrompt(text);
     setComposer("");
     const parentId = selected.id === emptyNode.id ? null : selected.id;
     const questionMessage: ConversationMessage = {
@@ -1754,6 +1756,7 @@ function App() {
                 <div className="runtime-warning-card" role="status">
                   <AlertCircle size={15} aria-hidden="true" />
                   <span>{runtimeWarning}</span>
+                  <button type="button" onClick={() => { setComposer(lastPrompt); window.setTimeout(() => composerRef.current?.focus(), 0); }}>放回输入框</button>
                 </div>
               ) : null}
               {selected.kind === "question" &&
