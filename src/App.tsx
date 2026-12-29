@@ -66,7 +66,11 @@ import {
   type ConversationRecord,
 } from "./model";
 
-type GraphNodeData = { node: ConversationNode; selected: boolean };
+type GraphNodeData = {
+  node: ConversationNode;
+  selected: boolean;
+  inPath: boolean;
+};
 type GraphNode = Node<GraphNodeData, "conversation">;
 const STORAGE_KEY = "mycelium.workspace.v4";
 const PROJECTS_KEY = "mycelium.projects.v1";
@@ -144,6 +148,7 @@ function ConversationGraphNode({ data }: NodeProps<GraphNode>) {
         "conversation-graph-node",
         "kind-" + data.node.kind,
         data.selected ? "is-selected" : "",
+        !data.inPath && !data.selected ? "is-dimmed" : "",
         data.node.status === "mastered" ? "is-mastered" : "",
       ].join(" ")}
       role="button"
@@ -187,6 +192,7 @@ function buildGraphNodes(
   selectedId: string,
 ): GraphNode[] {
   const rows = new Map<number, number>();
+  const pathIds = new Set(getPath(nodes, selectedId).map((node) => node.id));
   return nodes.map((node) => {
     const row = rows.get(node.depth) ?? 0;
     rows.set(node.depth, row + 1);
@@ -194,7 +200,11 @@ function buildGraphNodes(
       id: node.id,
       type: "conversation",
       position: { x: node.depth * 145, y: row * 130 },
-      data: { node, selected: node.id === selectedId },
+      data: {
+        node,
+        selected: node.id === selectedId,
+        inPath: pathIds.has(node.id),
+      },
     };
   });
 }
