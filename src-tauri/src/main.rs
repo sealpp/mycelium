@@ -38,6 +38,39 @@ struct ApprovalBroker {
     wake: Condvar,
 }
 
+impl ApprovalBroker {
+    fn publish(&self, request: ApprovalView) -> Result<(), String> {
+        *self.pending.lock().map_err(|_| "Codex approval state lock poisoned".to_owned())? = Some(request);
+        *self.decision.lock().map_err(|_| "Codex approval decision lock poisoned".to_owned())? = None;
+        Ok(())
+    }
+
+    fn wait_for_decision(&self) -> Result<String, String> {
+        let mut decision = self.decision.lock().map_err(|_| "Codex approval decision lock poisoned".to_owned())?;
+        while decision.is_none() {
+            decision = self.wake.wait(decision).map_err(|_| "Codex approval wait failed".to_owned())?;
+        }
+        let choice = decision.take().unwrap_or_else(|| "decline".to_owned());
+        *self.pending.lock().map_err(|_| "Codex approval state lock poisoned".to_owned())? = None;
+        Ok(choice)
+    }
+
+    fn resolve(&self, decision: String) -> Result<(), String> {
+        if !matches!(decision.as_str(), "accept" | "acceptForSession" | "decline" | "cancel") {
+            return Err("未知的 Codex approval decision".to_owned());
+        }
+        let mut pending = self.pending.lock().map_err(|_| "Codex approval state lock poisoned".to_owned())?;
+        if pending.is_none() {
+            return Err("当前没有待处理的 approval".to_owned());
+        }
+        let mut slot = self.decision.lock().map_err(|_| "Codex approval decision lock poisoned".to_owned())?;
+        *slot = Some(decision);
+        pending.take();
+        self.wake.notify_one();
+        Ok(())
+    }
+}
+
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ApprovalView {
@@ -170,13 +203,8 @@ impl RunningCodex {
                             reason: value_string(params, "reason"),
                             cwd: value_string(params, "cwd"),
                         };
-                        *approval.pending.lock().map_err(|_| "Codex approval state lock poisoned".to_owned())? = Some(view);
-                        let mut decision = approval.decision.lock().map_err(|_| "Codex approval decision lock poisoned".to_owned())?;
-                        while decision.is_none() {
-                            decision = approval.wake.wait(decision).map_err(|_| "Codex approval wait failed".to_owned())?;
-                        }
-                        let choice = decision.take().unwrap_or_else(|| "decline".to_owned());
-                        *approval.pending.lock().map_err(|_| "Codex approval state lock poisoned".to_owned())? = None;
+                        approval.publish(view)?;
+                        let choice = approval.wait_for_decision()?;
                         let response = json!({ "jsonrpc": "2.0", "id": server_request_id, "result": { "decision": choice } });
                         writeln!(self.stdin, "{}", response).map_err(|error| format!("无法发送 Codex approval: {error}"))?;
                         self.stdin.flush().map_err(|error| format!("无法刷新 Codex approval: {error}"))?;
@@ -262,18 +290,7 @@ fn codex_pending_approval(state: State<'_, Arc<CodexState>>) -> Option<ApprovalV
 
 #[tauri::command]
 fn codex_approval(decision: String, state: State<'_, Arc<CodexState>>) -> Result<(), String> {
-    if !matches!(decision.as_str(), "accept" | "acceptForSession" | "decline" | "cancel") {
-        return Err("未知的 Codex approval decision".to_owned());
-    }
-    let mut pending = state.approval.pending.lock().map_err(|_| "Codex approval state lock poisoned".to_owned())?;
-    if pending.is_none() {
-        return Err("当前没有待处理的 approval".to_owned());
-    }
-    let mut slot = state.approval.decision.lock().map_err(|_| "Codex approval decision lock poisoned".to_owned())?;
-    *slot = Some(decision);
-    pending.take();
-    state.approval.wake.notify_one();
-    Ok(())
+    state.approval.resolve(decision)
 }
 
 #[tauri::command(rename_all = "camelCase")]
@@ -287,4 +304,48 @@ fn desktop_info() -> serde_json::Value { serde_json::json!({ "host": "tauri", "n
 
 fn main() {
     tauri::Builder::default().manage(Arc::new(CodexState::default())).plugin(tauri_plugin_dialog::init()).invoke_handler(tauri::generate_handler![pick_workspace, desktop_info, codex_status, codex_start, codex_turn, codex_fork, codex_pending_approval, codex_approval]).run(tauri::generate_context!()).expect("error while running Mycelium");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::thread;
+    use std::time::Duration;
+
+    #[test]
+    fn approval_broker_round_trip_wakes_waiting_turn() {
+        let broker = Arc::new(ApprovalBroker::default());
+        broker
+            .publish(ApprovalView {
+                request_id: 7,
+                kind: "command".to_owned(),
+                item_id: Some("item-1".to_owned()),
+                command: Some("echo test".to_owned()),
+                reason: None,
+                cwd: None,
+            })
+            .expect("publish approval");
+        let waiting = broker.clone();
+        let task = thread::spawn(move || waiting.wait_for_decision());
+        thread::sleep(Duration::from_millis(10));
+        broker.resolve("accept".to_owned()).expect("resolve approval");
+        assert_eq!(task.join().expect("approval worker").expect("decision"), "accept");
+        assert!(broker.pending.lock().expect("pending lock").is_none());
+    }
+
+    #[test]
+    fn approval_broker_rejects_unknown_decision() {
+        let broker = ApprovalBroker::default();
+        broker
+            .publish(ApprovalView {
+                request_id: 8,
+                kind: "command".to_owned(),
+                item_id: None,
+                command: None,
+                reason: None,
+                cwd: None,
+            })
+            .expect("publish approval");
+        assert!(broker.resolve("maybe".to_owned()).is_err());
+    }
 }
