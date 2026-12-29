@@ -623,6 +623,38 @@ function App() {
     setSelectedPassage(null);
     notify("已从选中文本引出分支");
   };
+  const savePassageAsConcept = () => {
+    if (!selectedPassage) return;
+    const source = getNode(workspace.nodes, selectedPassage.nodeId);
+    if (!source) return;
+    const conceptId = createNode(
+      "concept",
+      selectedPassage.text.slice(0, 64),
+      selectedPassage.text,
+      source.id,
+      "user",
+      "open",
+      [
+        {
+          id: "message-" + Date.now(),
+          role: "user",
+          text: selectedPassage.text,
+          createdAt: Date.now(),
+        },
+      ],
+      selectedPassage.text,
+    );
+    updateNode(conceptId, {
+      scope: {
+        projectId: "global",
+        cwd: "",
+        allowedRoots: [],
+        mode: "comparison",
+      },
+    });
+    setSelectedPassage(null);
+    notify("已沉淀为概念候选");
+  };
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     const text = composer.trim();
@@ -1420,13 +1452,16 @@ function App() {
         <div
           className="passage-action"
           style={{
-            left: Math.min(selectedPassage.rect.left, window.innerWidth - 150),
+            left: Math.min(selectedPassage.rect.left, window.innerWidth - 270),
             top: Math.max(12, selectedPassage.rect.bottom + 8),
           }}
         >
           <span>文本已选中</span>
           <button type="button" onClick={branchFromPassage}>
             <GitBranch size={13} aria-hidden="true" /> 引出分支
+          </button>
+          <button type="button" onClick={savePassageAsConcept}>
+            <BookmarkCheck size={13} aria-hidden="true" /> 概念候选
           </button>
           <button
             type="button"
