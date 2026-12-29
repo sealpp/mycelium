@@ -52,8 +52,7 @@ import {
 } from "@xyflow/react";
 import { parseTranscript } from "./transcript";
 import {
-  fixtureWorkspace,
-  getChildren,
+  createEmptyWorkspace,
   getNode,
   getPath,
   type ConversationEdge,
@@ -61,11 +60,15 @@ import {
   type NodeKind,
   type NodeStatus,
   type WorkspaceState,
+  type ProjectRecord,
+  type ConversationRecord,
 } from "./model";
 
 type GraphNodeData = { node: ConversationNode; selected: boolean };
 type GraphNode = Node<GraphNodeData, "conversation">;
-const STORAGE_KEY = "mycelium.workspace.v2";
+const STORAGE_KEY = "mycelium.workspace.v3";
+const PROJECTS_KEY = "mycelium.projects.v1";
+const CONVERSATIONS_KEY = "mycelium.conversations.v2";
 
 type TauriWindow = Window & { __TAURI_INTERNALS__?: unknown };
 
@@ -90,13 +93,27 @@ function loadWorkspace(): WorkspaceState {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (raw) {
       const parsed = JSON.parse(raw) as WorkspaceState;
-      if (parsed.nodes?.length && parsed.edges?.length) return parsed;
+      if (parsed && parsed.projectId) return parsed;
     }
   } catch {
     // Use the fixture if storage is unavailable or malformed.
   }
-  return fixtureWorkspace;
+  return createEmptyWorkspace("", "选择项目", "");
 }
+
+const emptyNode: ConversationNode = {
+  id: "__empty__",
+  parentId: null,
+  kind: "root",
+  title: "选择项目开始",
+  body: "先在左侧项目视图选择一个工作区。",
+  excerpt: "等待选择项目",
+  status: "open",
+  source: "user",
+  depth: 0,
+  createdAt: 0,
+  childrenCount: 0,
+};
 
 function ConversationGraphNode({ data }: NodeProps<GraphNode>) {
   const meta = kindMeta[data.node.kind];
@@ -192,33 +209,36 @@ function App() {
   const [toast, setToast] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
-  const [projectListOpen, setProjectListOpen] = useState(true);
-  const [savedConversations, setSavedConversations] = useState<
-    Array<{
-      id: string;
-      title: string;
-      workspace: WorkspaceState;
-      updatedAt: number;
-    }>
-  >(() => {
+  const [sidebarView, setSidebarView] = useState<"projects" | "recent">(
+    "projects",
+  );
+  const [projects, setProjects] = useState<ProjectRecord[]>(() => {
     try {
       return JSON.parse(
-        localStorage.getItem("mycelium.conversations.v1") ?? "[]",
-      ) as Array<{
-        id: string;
-        title: string;
-        workspace: WorkspaceState;
-        updatedAt: number;
-      }>;
+        localStorage.getItem(PROJECTS_KEY) ?? "[]",
+      ) as ProjectRecord[];
     } catch {
       return [];
     }
   });
+  const [conversations, setConversations] = useState<ConversationRecord[]>(
+    () => {
+      try {
+        return JSON.parse(
+          localStorage.getItem(CONVERSATIONS_KEY) ?? "[]",
+        ) as ConversationRecord[];
+      } catch {
+        return [];
+      }
+    },
+  );
   const [graphView, setGraphView] = useState<"map" | "outline">("map");
   const fileInputRef = useRef<HTMLInputElement>(null);
   const composerRef = useRef<HTMLTextAreaElement>(null);
-  const selected = getNode(workspace.nodes, selectedId) ?? workspace.nodes[0];
-  const path = getPath(workspace.nodes, selected.id);
+  const selected =
+    getNode(workspace.nodes, selectedId) ?? workspace.nodes[0] ?? emptyNode;
+  const path =
+    selected.id === emptyNode.id ? [] : getPath(workspace.nodes, selected.id);
   const openBranches = workspace.nodes.filter(
     (node) => node.status === "open" || node.status === "working",
   );
@@ -239,7 +259,10 @@ function App() {
   useEffect(() => {
     localStorage.setItem(
       STORAGE_KEY,
-      JSON.stringify({ ...workspace, activeNodeId: selected.id }),
+      JSON.stringify({
+        ...workspace,
+        activeNodeId: selected.id === emptyNode.id ? "" : selected.id,
+      }),
     );
   }, [selected.id, workspace]);
   useEffect(() => {
@@ -271,78 +294,96 @@ function App() {
     setToast(message);
     window.setTimeout(() => setToast(null), 2600);
   };
-  const startWorkspace = (
-    title: string,
-    cwd: string,
-    rootQuestion = "开始一段新的探索",
-  ) => {
-    const rootId = "root-" + Date.now();
-    const root: ConversationNode = {
-      id: rootId,
-      parentId: null,
-      kind: "root",
-      title: rootQuestion,
-      body: "在下方输入你要问 Codex 的第一个问题。",
-      excerpt: "新的 Codex 对话",
-      status: "open",
-      source: "user",
-      depth: 0,
-      createdAt: Date.now(),
-      childrenCount: 0,
-      mainline: true,
-    };
-    const next: WorkspaceState = {
-      id: "workspace-" + Date.now(),
-      title,
-      cwd,
-      runtime: "offline",
-      activeThreadId: "",
-      nodes: [root],
-      edges: [],
-      activeNodeId: rootId,
-    };
+  const activeProject = projects.find(
+    (project) => project.id === workspace.projectId,
+  );
+  const [expandedProjects, setExpandedProjects] = useState<string[]>([]);
+  const [recentLimit, setRecentLimit] = useState(12);
+  const [conversationLimits, setConversationLimits] = useState<
+    Record<string, number>
+  >({});
+  const recentScrollRef = useRef<HTMLDivElement>(null);
+
+  const saveProjects = (next: ProjectRecord[]) => {
+    setProjects(next);
+    localStorage.setItem(PROJECTS_KEY, JSON.stringify(next));
+  };
+  const newConversation = (project: ProjectRecord) => {
+    const next = createEmptyWorkspace(project.id, project.title, project.cwd);
     setWorkspace(next);
-    setSelectedId(rootId);
+    setSelectedId("");
+    setComposer("");
+    setRuntimeStatus("offline");
+    setSearchQuery("");
+    setExpandedProjects((current) =>
+      current.includes(project.id) ? current : [...current, project.id],
+    );
+    window.setTimeout(() => composerRef.current?.focus(), 60);
+  };
+  const chooseProject = (project: ProjectRecord) => {
+    setExpandedProjects((current) =>
+      current.includes(project.id) ? current : [...current, project.id],
+    );
+    const latest = conversations
+      .filter((conversation) => conversation.projectId === project.id)
+      .sort((a, b) => b.updatedAt - a.updatedAt)[0];
+    if (latest) {
+      setWorkspace(latest.workspace);
+      setSelectedId(latest.workspace.activeNodeId);
+    } else newConversation(project);
+    setComposer("");
+    setRuntimeStatus("offline");
+  };
+  const restoreConversation = (conversation: ConversationRecord) => {
+    setWorkspace(conversation.workspace);
+    setSelectedId(conversation.workspace.activeNodeId);
     setRuntimeStatus("offline");
     setComposer("");
-    notify(title + " 已准备好，输入第一个问题即可开始");
-    window.setTimeout(() => composerRef.current?.focus(), 80);
+  };
+  const startEmptySession = () => {
+    if (activeProject) newConversation(activeProject);
+  };
+  const startWorkspace = (title: string, cwd: string) => {
+    const normalized = cwd.replace(/[\\/]+$/, "").toLowerCase();
+    const existing = projects.find(
+      (project) =>
+        project.cwd.replace(/[\\/]+$/, "").toLowerCase() === normalized,
+    );
+    if (existing) {
+      chooseProject(existing);
+      return;
+    }
+    const now = Date.now();
+    const project: ProjectRecord = {
+      id: "project-" + now,
+      title,
+      cwd,
+      createdAt: now,
+      updatedAt: now,
+    };
+    saveProjects([...projects, project]);
+    newConversation(project);
   };
   useEffect(() => {
+    if (!workspace.projectId || !workspace.nodes.length) return;
     const root = workspace.nodes.find((node) => node.parentId === null);
     if (!root) return;
-    setSavedConversations((current) => {
-      const item = {
-        id: workspace.id,
-        title: root.title,
-        workspace,
-        updatedAt: Date.now(),
-      };
+    const item: ConversationRecord = {
+      id: workspace.id,
+      projectId: workspace.projectId,
+      title: root.title,
+      workspace,
+      updatedAt: Date.now(),
+    };
+    setConversations((current) => {
       const next = [
         item,
-        ...current.filter((entry) => entry.id !== workspace.id),
-      ].slice(0, 20);
-      localStorage.setItem("mycelium.conversations.v1", JSON.stringify(next));
+        ...current.filter((conversation) => conversation.id !== item.id),
+      ];
+      localStorage.setItem(CONVERSATIONS_KEY, JSON.stringify(next));
       return next;
     });
   }, [workspace]);
-  const restoreConversation = (item: { workspace: WorkspaceState }) => {
-    setWorkspace(item.workspace);
-    setSelectedId(item.workspace.activeNodeId);
-    setRuntimeStatus("offline");
-    setComposer("");
-  };
-  const projectRows = [
-    {
-      title: "BackDesk Runtime",
-      cwd: "C:\\mine\\codes\\BackDesk",
-      icon: Terminal,
-    },
-    { title: "edy", cwd: "C:\\mine\\codes\\edy", icon: FolderOpen },
-    { title: "mycelium", cwd: "C:\\mine\\codes\\mycelium", icon: Network },
-  ];
-  const startEmptySession = () =>
-    startWorkspace(workspace.title, workspace.cwd, "开始一段新的探索");
   const pickWorkspace = async () => {
     try {
       const tauriWindow = window as Window & { __TAURI_INTERNALS__?: unknown };
@@ -360,7 +401,7 @@ function App() {
       }
       if (!cwd) return;
       const title = cwd.split(/[\\/]/).filter(Boolean).pop() ?? "Workspace";
-      startWorkspace(title, cwd, "从 " + title + " 开始探索");
+      startWorkspace(title, cwd);
     } catch (error) {
       notify(error instanceof Error ? error.message : "无法打开目录选择器");
     }
@@ -427,12 +468,12 @@ function App() {
     kind: NodeKind,
     title: string,
     body: string,
-    parentId: string,
+    parentId: string | null,
     source: ConversationNode["source"] = "user",
     status: NodeStatus = "open",
   ) => {
     const id = "node-" + Date.now();
-    const parent = getNode(workspace.nodes, parentId);
+    const parent = parentId ? getNode(workspace.nodes, parentId) : undefined;
     const node: ConversationNode = {
       id,
       parentId,
@@ -446,12 +487,14 @@ function App() {
       createdAt: Date.now(),
       childrenCount: 0,
     };
-    const edge: ConversationEdge = {
-      id: "edge-" + id,
-      source: parentId,
-      target: id,
-      label: kind === "answer" ? "answer" : "branch",
-    };
+    const edge: ConversationEdge | null = parentId
+      ? {
+          id: "edge-" + id,
+          source: parentId,
+          target: id,
+          label: kind === "answer" ? "answer" : "branch",
+        }
+      : null;
     setWorkspace((current) => ({
       ...current,
       nodes: current.nodes
@@ -461,7 +504,7 @@ function App() {
             : item,
         )
         .concat(node),
-      edges: current.edges.concat(edge),
+      edges: edge ? current.edges.concat(edge) : current.edges,
       activeNodeId: id,
     }));
     setSelectedId(id);
@@ -472,11 +515,12 @@ function App() {
     const text = composer.trim();
     if (!text || busy) return;
     setComposer("");
+    const parentId = selected.id === emptyNode.id ? null : selected.id;
     const questionId = createNode(
       "question",
       text.slice(0, 64),
       text,
-      selected.id,
+      parentId,
       "user",
       "working",
     );
@@ -503,7 +547,7 @@ function App() {
               },
               body: JSON.stringify({
                 threadId: workspace.activeThreadId,
-                parentNodeId: selected.id,
+                parentNodeId: parentId,
                 prompt: text,
                 cwd: workspace.cwd,
               }),
@@ -623,13 +667,16 @@ function App() {
     reader.onload = () => {
       try {
         const imported = parseTranscript(String(reader.result ?? ""))[0];
-        let parentId = selected.id;
+        let parentId: string | null =
+          selected.id === emptyNode.id ? null : selected.id;
         const importedNodes: ConversationNode[] = [];
         const importedEdges: ConversationEdge[] = [];
         imported.turns.forEach((turn) => {
           const questionId = "import-q-" + turn.id;
           const answerId = "import-a-" + turn.id;
-          const depth = (getNode(workspace.nodes, parentId)?.depth ?? 0) + 1;
+          const depth =
+            (parentId ? (getNode(workspace.nodes, parentId)?.depth ?? 0) : -1) +
+            1;
           importedNodes.push({
             id: questionId,
             parentId,
@@ -643,12 +690,13 @@ function App() {
             createdAt: Date.now(),
             childrenCount: 1,
           });
-          importedEdges.push({
-            id: "edge-" + questionId,
-            source: parentId,
-            target: questionId,
-            label: "import",
-          });
+          if (parentId)
+            importedEdges.push({
+              id: "edge-" + questionId,
+              source: parentId,
+              target: questionId,
+              label: "import",
+            });
           importedNodes.push({
             id: answerId,
             parentId: questionId,
@@ -670,13 +718,14 @@ function App() {
           });
           parentId = answerId;
         });
+        const importedActiveId = parentId ?? selected.id;
         setWorkspace((current) => ({
           ...current,
           nodes: current.nodes.concat(importedNodes),
           edges: current.edges.concat(importedEdges),
-          activeNodeId: parentId,
+          activeNodeId: importedActiveId,
         }));
-        setSelectedId(parentId);
+        setSelectedId(importedActiveId);
         notify("已导入对话，保留为当前主线的阅读分支");
       } catch (error) {
         notify(error instanceof Error ? error.message : "无法识别导入文件");
@@ -742,51 +791,122 @@ function App() {
         </button>
       </header>
       <aside className="session-sidebar" aria-label="会话导航">
-        <button
-          type="button"
-          className="sidebar-project"
-          onClick={() => setProjectListOpen((open) => !open)}
-          aria-label="展开项目列表"
-          aria-expanded={projectListOpen}
-        >
-          <span className="project-glyph">
-            <Terminal size={16} aria-hidden="true" />
-          </span>
-          <div>
-            <strong>{workspace.title}</strong>
-            <small>{workspace.cwd}</small>
-          </div>
-          <ChevronDown
-            size={15}
-            className={projectListOpen ? "chevron-open" : ""}
-            aria-hidden="true"
-          />
-        </button>
-        {projectListOpen ? (
-          <div className="project-nav-list">
-            <div className="sidebar-mini-label">PROJECTS</div>
-            {projectRows.map((project) => {
-              const Icon = project.icon;
-              const active = project.cwd === workspace.cwd;
+        <div className="sidebar-view-tabs">
+          <button
+            type="button"
+            className={sidebarView === "projects" ? "is-active" : ""}
+            onClick={() => setSidebarView("projects")}
+          >
+            项目
+          </button>
+          <button
+            type="button"
+            className={sidebarView === "recent" ? "is-active" : ""}
+            onClick={() => setSidebarView("recent")}
+          >
+            最近
+          </button>
+        </div>
+        {sidebarView === "projects" ? (
+          <div className="sidebar-scroll project-view">
+            {projects.map((project) => {
+              const expanded = expandedProjects.includes(project.id);
+              const children = conversations
+                .filter((conversation) => conversation.projectId === project.id)
+                .sort((a, b) => b.updatedAt - a.updatedAt);
+              const limit = conversationLimits[project.id] ?? 4;
+              const visible = children.slice(0, limit);
               return (
-                <button
-                  type="button"
-                  key={project.cwd}
-                  className={
-                    active ? "project-nav-row is-active" : "project-nav-row"
-                  }
-                  onClick={() =>
-                    startWorkspace(
-                      project.title,
-                      project.cwd,
-                      "从 " + project.title + " 开始探索",
-                    )
-                  }
-                >
-                  <Icon size={14} aria-hidden="true" />
-                  <span>{project.title}</span>
-                  {active ? <span className="project-active-dot" /> : null}
-                </button>
+                <div className="project-section" key={project.id}>
+                  <div
+                    className={
+                      workspace.projectId === project.id
+                        ? "project-nav-row is-active"
+                        : "project-nav-row"
+                    }
+                  >
+                    <button
+                      type="button"
+                      className="project-expand"
+                      onClick={() =>
+                        setExpandedProjects((current) =>
+                          current.includes(project.id)
+                            ? current.filter((id) => id !== project.id)
+                            : [...current, project.id],
+                        )
+                      }
+                      aria-label={expanded ? "收起项目" : "展开项目"}
+                    >
+                      <ChevronDown
+                        size={14}
+                        className={expanded ? "chevron-open" : ""}
+                        aria-hidden="true"
+                      />
+                    </button>
+                    <button
+                      type="button"
+                      className="project-name"
+                      onClick={() => chooseProject(project)}
+                    >
+                      <Terminal size={14} aria-hidden="true" />
+                      <span>{project.title}</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="project-new"
+                      onClick={() => newConversation(project)}
+                      aria-label="新建对话"
+                    >
+                      <Plus size={14} aria-hidden="true" />
+                    </button>
+                  </div>
+                  {expanded ? (
+                    <div className="project-conversations">
+                      {visible.map((conversation) => (
+                        <button
+                          type="button"
+                          key={conversation.id}
+                          className={
+                            conversation.id === workspace.id
+                              ? "conversation-row is-active"
+                              : "conversation-row"
+                          }
+                          onClick={() => restoreConversation(conversation)}
+                        >
+                          <MessageCircle size={13} aria-hidden="true" />
+                          <span>{conversation.title}</span>
+                        </button>
+                      ))}
+                      {children.length > limit ? (
+                        <button
+                          type="button"
+                          className="sidebar-more"
+                          onClick={() =>
+                            setConversationLimits((current) => ({
+                              ...current,
+                              [project.id]: limit + 4,
+                            }))
+                          }
+                        >
+                          显示更多
+                        </button>
+                      ) : children.length > 4 ? (
+                        <button
+                          type="button"
+                          className="sidebar-more"
+                          onClick={() =>
+                            setConversationLimits((current) => ({
+                              ...current,
+                              [project.id]: 4,
+                            }))
+                          }
+                        >
+                          收起
+                        </button>
+                      ) : null}
+                    </div>
+                  ) : null}
+                </div>
               );
             })}
             <button
@@ -794,86 +914,51 @@ function App() {
               className="add-project-row"
               onClick={pickWorkspace}
             >
-              <FolderOpen size={14} aria-hidden="true" />
-              <span>选择本地项目目录</span>
+              <FolderOpen size={15} aria-hidden="true" />
+              <span>添加项目</span>
               <Plus size={13} aria-hidden="true" />
             </button>
-            <div className="sidebar-mini-label conversation-label">
-              CONVERSATIONS
-            </div>
-            {savedConversations.slice(0, 8).map((conversation) => (
-              <button
-                type="button"
-                key={conversation.id}
-                className={
-                  conversation.id === workspace.id
-                    ? "conversation-row is-active"
-                    : "conversation-row"
-                }
-                onClick={() => restoreConversation(conversation)}
-              >
-                <MessageCircle size={13} aria-hidden="true" />
-                <span>{conversation.title}</span>
-                {conversation.id === workspace.id ? (
-                  <span className="project-active-dot" />
-                ) : null}
-              </button>
-            ))}
           </div>
-        ) : null}
-        <div className="sidebar-heading">
-          SESSIONS{" "}
-          <button
-            type="button"
-            aria-label="新建会话"
-            onClick={startEmptySession}
+        ) : (
+          <div
+            className="sidebar-scroll recent-view"
+            ref={recentScrollRef}
+            onScroll={(event) => {
+              const element = event.currentTarget;
+              if (
+                element.scrollTop + element.clientHeight >=
+                element.scrollHeight - 36
+              )
+                setRecentLimit((current) =>
+                  Math.min(current + 12, conversations.length),
+                );
+            }}
           >
-            <Plus size={14} aria-hidden="true" />
-          </button>
-        </div>
-        <button type="button" className="session-row active">
-          <MessageCircle size={15} aria-hidden="true" />
-          <span>
-            <strong>CoreAgentClient 学习</strong>
-            <small>{workspace.nodes.length} nodes · active</small>
-          </span>
-          <span className="session-live" />
-        </button>
-        <div className="sidebar-heading branch-heading">
-          OPEN BRANCHES <span>{openBranches.length}</span>
-        </div>
-        <div className="branch-list">
-          {openBranches.slice(0, 7).map((node) => (
-            <button
-              type="button"
-              key={node.id}
-              className="branch-row"
-              onClick={() => selectNode(node.id)}
-            >
-              <CircleHelp size={13} aria-hidden="true" />
-              <span>{node.title}</span>
-              <ArrowRight size={12} aria-hidden="true" />
-            </button>
-          ))}
-        </div>
-        <div className="sidebar-footer">
-          <div className="workspace-health">
-            <div>
-              <Check size={14} aria-hidden="true" />
-              <span>LOCAL WORKSPACE</span>
-              <em>{runtimeStatus === "connected" ? "LIVE" : "READY"}</em>
-            </div>
-            <p>Codex 负责 Agent 行为，Mycelium 负责对话和分支阅读。</p>
+            {conversations
+              .slice()
+              .sort((a, b) => b.updatedAt - a.updatedAt)
+              .slice(0, recentLimit)
+              .map((conversation) => (
+                <button
+                  type="button"
+                  key={conversation.id}
+                  className={
+                    conversation.id === workspace.id
+                      ? "conversation-row is-active"
+                      : "conversation-row"
+                  }
+                  onClick={() => restoreConversation(conversation)}
+                >
+                  <MessageCircle size={13} aria-hidden="true" />
+                  <span>
+                    <strong>{conversation.title}</strong>
+                    <small>{conversation.workspace.title}</small>
+                  </span>
+                </button>
+              ))}
           </div>
-          <button
-            type="button"
-            className="sidebar-setting"
-            onClick={() => notify("本地状态已自动保存")}
-          >
-            <Bookmark size={14} aria-hidden="true" /> Snapshot <span>LIVE</span>
-          </button>
-        </div>
-      </aside>
+        )}
+      </aside>{" "}
       <main className="conversation-workspace">
         <div className="workspace-toolbar">
           <div className="path-breadcrumb">
