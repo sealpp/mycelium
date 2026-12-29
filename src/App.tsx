@@ -1051,59 +1051,71 @@ function App() {
               </div>
             </div>
             <div className="chat-scroll">
-              {path.map((node) => (
-                <motion.article
-                  className={
-                    "message-card kind-" +
-                    node.kind +
-                    (node.id === selected.id ? " is-current" : "")
-                  }
-                  key={node.id}
-                  initial={{ opacity: 0, y: 6 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  transition={{ duration: 0.18 }}
-                >
-                  <div className="message-meta">
-                    <span className="message-kind">
-                      {kindMeta[node.kind].label}
-                    </span>
-                    <span>{node.source}</span>
-                    <span>level {node.depth}</span>
-                    {node.status === "mastered" ? (
-                      <span className="mastery">
-                        <Check size={11} aria-hidden="true" /> mastered
-                      </span>
-                    ) : null}
+              {workspace.nodes.length === 0 ? (
+                <div className="empty-state">
+                  <div className="empty-orbit">
+                    <FolderOpen size={28} aria-hidden="true" />
                   </div>
-                  <h2>{node.title}</h2>
-                  <p>{node.body}</p>
-                  {node.kind === "answer" ? (
-                    <div className="answer-actions">
-                      <button
-                        type="button"
-                        onClick={() => void forkFromAnswer(node)}
-                      >
-                        <GitBranch size={13} aria-hidden="true" /> Fork from
-                        answer
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          updateNode(node.id, {
-                            status:
-                              node.status === "mastered"
-                                ? "answered"
-                                : "mastered",
-                          })
-                        }
-                      >
-                        <BookmarkCheck size={13} aria-hidden="true" />{" "}
-                        {node.status === "mastered" ? "Unmark" : "Master"}
-                      </button>
+                  <h2>选择一个项目开始</h2>
+                  <button type="button" onClick={pickWorkspace}>
+                    <FolderOpen size={14} aria-hidden="true" /> 选择项目目录
+                  </button>
+                </div>
+              ) : (
+                path.map((node) => (
+                  <motion.article
+                    className={
+                      "message-card kind-" +
+                      node.kind +
+                      (node.id === selected.id ? " is-current" : "")
+                    }
+                    key={node.id}
+                    initial={{ opacity: 0, y: 6 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    transition={{ duration: 0.18 }}
+                  >
+                    <div className="message-meta">
+                      <span className="message-kind">
+                        {kindMeta[node.kind].label}
+                      </span>
+                      <span>{node.source}</span>
+                      <span>level {node.depth}</span>
+                      {node.status === "mastered" ? (
+                        <span className="mastery">
+                          <Check size={11} aria-hidden="true" /> mastered
+                        </span>
+                      ) : null}
                     </div>
-                  ) : null}
-                </motion.article>
-              ))}
+                    <h2>{node.title}</h2>
+                    <p>{node.body}</p>
+                    {node.kind === "answer" ? (
+                      <div className="answer-actions">
+                        <button
+                          type="button"
+                          onClick={() => void forkFromAnswer(node)}
+                        >
+                          <GitBranch size={13} aria-hidden="true" /> Fork from
+                          answer
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            updateNode(node.id, {
+                              status:
+                                node.status === "mastered"
+                                  ? "answered"
+                                  : "mastered",
+                            })
+                          }
+                        >
+                          <BookmarkCheck size={13} aria-hidden="true" />{" "}
+                          {node.status === "mastered" ? "Unmark" : "Master"}
+                        </button>
+                      </div>
+                    ) : null}
+                  </motion.article>
+                ))
+              )}
               {selected.kind === "question" &&
               selected.status !== "answered" ? (
                 <div className="waiting-card">
@@ -1130,14 +1142,17 @@ function App() {
                 placeholder="继续追问当前节点，Codex 会在同一个工作区里处理…"
                 aria-label="向 Codex 提问"
                 rows={3}
-                disabled={busy}
+                disabled={!workspace.projectId || busy}
               />
               <div className="composer-footer">
                 <span>
                   <Terminal size={12} aria-hidden="true" /> Codex handles tools
                   and file changes
                 </span>
-                <button type="submit" disabled={!composer.trim() || busy}>
+                <button
+                  type="submit"
+                  disabled={!workspace.projectId || !composer.trim() || busy}
+                >
                   {busy ? (
                     <LoaderCircle
                       size={15}
@@ -1176,7 +1191,12 @@ function App() {
               </div>
             </div>
             <div className="graph-canvas">
-              {graphView === "map" ? (
+              {workspace.nodes.length === 0 ? (
+                <div className="graph-empty">
+                  <Network size={28} aria-hidden="true" />
+                  <span>项目选择后，分支图会在这里展开</span>
+                </div>
+              ) : graphView === "map" ? (
                 <ReactFlow
                   nodes={flowNodes}
                   edges={flowEdges}
