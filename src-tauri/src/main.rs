@@ -1,0 +1,172 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+use std::io::{BufRead, BufReader, Write};
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::sync::Mutex;
+
+use serde::Serialize;
+use serde_json::{json, Value};
+use tauri::{AppHandle, State};
+use tauri_plugin_dialog::DialogExt;
+
+struct RunningCodex {
+    child: Child,
+    stdin: ChildStdin,
+    stdout: BufReader<ChildStdout>,
+    next_id: u64,
+    thread_id: Option<String>,
+}
+
+impl Drop for RunningCodex {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+    }
+}
+
+#[derive(Default)]
+struct CodexState {
+    process: Mutex<Option<RunningCodex>>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CodexStatus {
+    connected: bool,
+    thread_id: Option<String>,
+    transport: &'static str,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CodexStartResult {
+    thread_id: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CodexTurnResult {
+    answer: String,
+    thread_id: String,
+    turn_id: Option<String>,
+}
+
+fn value_string(value: &Value, key: &str) -> Option<String> {
+    value.get(key).and_then(Value::as_str).map(ToOwned::to_owned)
+}
+
+fn nested_id(value: &Value) -> Option<String> {
+    value_string(value, "id").or_else(|| value.get("thread").and_then(|thread| value_string(thread, "id")))
+}
+
+impl RunningCodex {
+    fn send(&mut self, method: &str, params: Value) -> Result<Value, String> {
+        let id = self.next_id;
+        self.next_id += 1;
+        let request = json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params });
+        writeln!(self.stdin, "{}", request).map_err(|error| format!("无法发送 Codex 请求: {error}"))?;
+        self.stdin.flush().map_err(|error| format!("无法刷新 Codex 请求: {error}"))?;
+        loop {
+            let mut line = String::new();
+            let size = self.stdout.read_line(&mut line).map_err(|error| format!("无法读取 Codex 响应: {error}"))?;
+            if size == 0 { return Err("Codex app-server 已退出".to_owned()); }
+            let message: Value = match serde_json::from_str(&line) { Ok(value) => value, Err(_) => continue };
+            if message.get("id").and_then(Value::as_u64) != Some(id) { continue; }
+            if let Some(error) = message.get("error") { return Err(value_string(error, "message").unwrap_or_else(|| "Codex 请求失败".to_owned())); }
+            return Ok(message.get("result").cloned().unwrap_or(Value::Null));
+        }
+    }
+
+    fn notify(&mut self, method: &str, params: Value) -> Result<(), String> {
+        let request = json!({ "jsonrpc": "2.0", "method": method, "params": params });
+        writeln!(self.stdin, "{}", request).map_err(|error| format!("无法发送 Codex 通知: {error}"))?;
+        self.stdin.flush().map_err(|error| format!("无法刷新 Codex 通知: {error}"))
+    }
+
+    fn initialize(&mut self) -> Result<(), String> {
+        self.send("initialize", json!({ "clientInfo": { "name": "mycelium", "title": "Mycelium", "version": "0.1.0" }, "capabilities": { "experimentalApi": true } }))?;
+        self.notify("initialized", json!({}))
+    }
+
+    fn turn(&mut self, thread_id: &str, prompt: &str) -> Result<CodexTurnResult, String> {
+        let request_id = self.next_id;
+        self.next_id += 1;
+        let request = json!({ "jsonrpc": "2.0", "id": request_id, "method": "turn/start", "params": { "threadId": thread_id, "input": [{ "type": "text", "text": prompt }] } });
+        writeln!(self.stdin, "{}", request).map_err(|error| format!("无法发送 Codex turn: {error}"))?;
+        self.stdin.flush().map_err(|error| format!("无法刷新 Codex turn: {error}"))?;
+        let mut turn_id = None;
+        let mut answer = String::new();
+        loop {
+            let mut line = String::new();
+            let size = self.stdout.read_line(&mut line).map_err(|error| format!("无法读取 Codex turn: {error}"))?;
+            if size == 0 { return Err("Codex app-server 已退出".to_owned()); }
+            let message: Value = match serde_json::from_str(&line) { Ok(value) => value, Err(_) => continue };
+            if message.get("id").and_then(Value::as_u64) == Some(request_id) {
+                if let Some(error) = message.get("error") { return Err(value_string(error, "message").unwrap_or_else(|| "Codex turn 失败".to_owned())); }
+                turn_id = message.get("result").and_then(|result| value_string(result, "turnId")).or_else(|| message.get("result").and_then(|result| result.get("turn")).and_then(|turn| value_string(turn, "id")));
+                continue;
+            }
+            if message.get("method").and_then(Value::as_str) == Some("item/agentMessage/delta") {
+                let params = message.get("params").unwrap_or(&Value::Null);
+                if value_string(params, "threadId").as_deref() == Some(thread_id) { if let Some(delta) = value_string(params, "delta") { answer.push_str(&delta); } }
+            }
+            if message.get("method").and_then(Value::as_str) == Some("turn/completed") || message.get("method").and_then(Value::as_str) == Some("turn/failed") {
+                let params = message.get("params").unwrap_or(&Value::Null);
+                if value_string(params, "threadId").as_deref() == Some(thread_id) { turn_id = turn_id.or_else(|| value_string(params, "turnId")).or_else(|| params.get("turn").and_then(|turn| value_string(turn, "id"))); break; }
+            }
+        }
+        Ok(CodexTurnResult { answer, thread_id: thread_id.to_owned(), turn_id })
+    }
+}
+
+fn start_process(cwd: &str) -> Result<RunningCodex, String> {
+    let binary = if cfg!(windows) { "codex.exe" } else { "codex" };
+    let mut child = Command::new(binary).args(["app-server", "--stdio"]).current_dir(cwd).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().map_err(|error| format!("无法启动 Codex app-server: {error}"))?;
+    let stdin = child.stdin.take().ok_or_else(|| "Codex stdin 不可用".to_owned())?;
+    let stdout = child.stdout.take().ok_or_else(|| "Codex stdout 不可用".to_owned())?;
+    Ok(RunningCodex { child, stdin, stdout: BufReader::new(stdout), next_id: 1, thread_id: None })
+}
+
+#[tauri::command]
+fn pick_workspace(app: AppHandle) -> Option<String> {
+    app.dialog().file().set_title("选择 Mycelium 工作目录").blocking_pick_folder().map(|path| path.to_string())
+}
+
+#[tauri::command]
+fn codex_status(state: State<'_, CodexState>) -> CodexStatus {
+    let process = state.process.lock().expect("Codex state lock poisoned");
+    CodexStatus { connected: process.is_some(), thread_id: process.as_ref().and_then(|process| process.thread_id.clone()), transport: "codex-app-server" }
+}
+
+#[tauri::command(rename_all = "camelCase")]
+fn codex_start(cwd: String, state: State<'_, CodexState>) -> Result<CodexStartResult, String> {
+    let mut process = start_process(&cwd)?;
+    process.initialize()?;
+    let result = process.send("thread/start", json!({ "cwd": cwd }))?;
+    let thread_id = nested_id(&result).ok_or_else(|| "Codex 没有返回 threadId".to_owned())?;
+    process.thread_id = Some(thread_id.clone());
+    *state.process.lock().map_err(|_| "Codex state lock poisoned".to_owned())? = Some(process);
+    Ok(CodexStartResult { thread_id })
+}
+
+#[tauri::command(rename_all = "camelCase")]
+fn codex_turn(thread_id: String, prompt: String, state: State<'_, CodexState>) -> Result<CodexTurnResult, String> {
+    let mut process = state.process.lock().map_err(|_| "Codex state lock poisoned".to_owned())?.take().ok_or_else(|| "Codex 尚未连接".to_owned())?;
+    let result = process.turn(&thread_id, &prompt);
+    *state.process.lock().map_err(|_| "Codex state lock poisoned".to_owned())? = Some(process);
+    result
+}
+
+#[tauri::command(rename_all = "camelCase")]
+fn codex_fork(thread_id: String, last_turn_id: String, state: State<'_, CodexState>) -> Result<Value, String> {
+    let mut process = state.process.lock().map_err(|_| "Codex state lock poisoned".to_owned())?.take().ok_or_else(|| "Codex 尚未连接".to_owned())?;
+    let result = process.send("thread/fork", json!({ "threadId": thread_id, "lastTurnId": last_turn_id, "excludeTurns": true }));
+    *state.process.lock().map_err(|_| "Codex state lock poisoned".to_owned())? = Some(process);
+    result
+}
+
+#[tauri::command]
+fn desktop_info() -> serde_json::Value { serde_json::json!({ "host": "tauri", "nativeWorkspacePicker": true, "codexRuntime": "app-server" }) }
+
+fn main() {
+    tauri::Builder::default().manage(CodexState::default()).plugin(tauri_plugin_dialog::init()).invoke_handler(tauri::generate_handler![pick_workspace, desktop_info, codex_status, codex_start, codex_turn, codex_fork]).run(tauri::generate_context!()).expect("error while running Mycelium");
+}

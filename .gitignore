@@ -11,6 +11,8 @@ dist/
 *.user
 **/bin/
 **/obj/
+/src-tauri/target/
+/src-tauri/gen/
 /.vs/
 /.vscode/settings.json
 .DS_Store

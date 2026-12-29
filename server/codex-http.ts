@@ -1,4 +1,5 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
+import { spawn } from "node:child_process";
 import {
   CodexAppServerClient,
   type CodexAppServerEvent,
@@ -64,6 +65,21 @@ function eventTurnId(event: CodexAppServerEvent): string {
   );
 }
 
+function pickWindowsFolder(): Promise<string> {
+  return new Promise((resolve, reject) => {
+    if (process.platform !== "win32") return reject(new Error("当前系统没有可用的原生目录选择器"));
+    const script = "Add-Type -AssemblyName System.Windows.Forms; $dialog = New-Object System.Windows.Forms.FolderBrowserDialog; $dialog.Description = '选择 Mycelium 工作目录'; $dialog.ShowNewFolderButton = $false; if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { [Console]::Write($dialog.SelectedPath) }";
+    const child = spawn("powershell.exe", ["-NoProfile", "-STA", "-Command", script], { windowsHide: false, stdio: ["ignore", "pipe", "pipe"] });
+    let output = "";
+    let error = "";
+    child.stdout.on("data", (chunk: Buffer) => { output += chunk.toString("utf8"); });
+    child.stderr.on("data", (chunk: Buffer) => { error += chunk.toString("utf8"); });
+    const timer = setTimeout(() => { child.kill(); reject(new Error("目录选择超时")); }, 120_000);
+    child.on("error", (reason) => { clearTimeout(timer); reject(reason); });
+    child.on("exit", (code) => { clearTimeout(timer); if (code !== 0 && !output.trim()) reject(new Error(error.trim() || "目录选择失败")); else resolve(output.trim()); });
+  });
+}
+
 function waitForTurn(
   client: CodexAppServerClient,
   threadId: string,
@@ -102,7 +118,7 @@ export function codexApiMiddleware(): (
   let activeThreadId: string | undefined;
   return (req, res, next) => {
     const url = new URL(req.url ?? "/", "http://127.0.0.1");
-    if (!url.pathname.startsWith("/api/codex/")) return next();
+    if (!url.pathname.startsWith("/api/")) return next();
     if (req.headers["x-mycelium"] !== "1")
       return respond(res, 403, { error: "需要 Mycelium 请求头" });
     void (async () => {
@@ -112,6 +128,10 @@ export function codexApiMiddleware(): (
             connected: client.isRunning(),
             transport: "codex-app-server",
           });
+        if (req.method === "POST" && url.pathname === "/api/workspaces/pick") {
+          const cwd = await pickWindowsFolder();
+          return respond(res, 200, cwd ? { cwd, title: cwd.split(/[\\/]/).filter(Boolean).pop() || cwd } : { cancelled: true });
+        }
         const body = await readBody(req);
         if (req.method === "POST" && url.pathname === "/api/codex/start") {
           await client.start();

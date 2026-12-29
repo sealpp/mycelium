@@ -67,6 +67,16 @@ type GraphNodeData = { node: ConversationNode; selected: boolean };
 type GraphNode = Node<GraphNodeData, "conversation">;
 const STORAGE_KEY = "mycelium.workspace.v2";
 
+type TauriWindow = Window & { __TAURI_INTERNALS__?: unknown };
+
+async function invokeTauri<T>(
+  command: string,
+  args: Record<string, unknown>,
+): Promise<T> {
+  const { invoke } = await import("@tauri-apps/api/core");
+  return invoke<T>(command, args);
+}
+
 const kindMeta: Record<NodeKind, { label: string; icon: LucideIcon }> = {
   root: { label: "ROOT", icon: Network },
   question: { label: "QUESTION", icon: CircleHelp },
@@ -182,8 +192,28 @@ function App() {
   const [toast, setToast] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
-  const [projectPickerOpen, setProjectPickerOpen] = useState(false);
-  const [customProjectPath, setCustomProjectPath] = useState("");
+  const [projectListOpen, setProjectListOpen] = useState(true);
+  const [savedConversations, setSavedConversations] = useState<
+    Array<{
+      id: string;
+      title: string;
+      workspace: WorkspaceState;
+      updatedAt: number;
+    }>
+  >(() => {
+    try {
+      return JSON.parse(
+        localStorage.getItem("mycelium.conversations.v1") ?? "[]",
+      ) as Array<{
+        id: string;
+        title: string;
+        workspace: WorkspaceState;
+        updatedAt: number;
+      }>;
+    } catch {
+      return [];
+    }
+  });
   const [graphView, setGraphView] = useState<"map" | "outline">("map");
   const fileInputRef = useRef<HTMLInputElement>(null);
   const composerRef = useRef<HTMLTextAreaElement>(null);
@@ -223,12 +253,15 @@ function App() {
     return () => window.removeEventListener("keydown", handler);
   }, []);
   useEffect(() => {
-    void fetch("/api/codex/status", { headers: { "X-Mycelium": "1" } })
-      .then((response) =>
-        response.ok
-          ? (response.json() as Promise<{ connected?: boolean }>)
-          : null,
-      )
+    const statusRequest = Boolean((window as TauriWindow).__TAURI_INTERNALS__)
+      ? invokeTauri<{ connected?: boolean }>("codex_status", {})
+      : fetch("/api/codex/status", { headers: { "X-Mycelium": "1" } }).then(
+          (response) =>
+            response.ok
+              ? (response.json() as Promise<{ connected?: boolean }>)
+              : null,
+        );
+    void statusRequest
       .then((payload) => {
         if (payload?.connected) setRuntimeStatus("connected");
       })
@@ -272,12 +305,66 @@ function App() {
     setSelectedId(rootId);
     setRuntimeStatus("offline");
     setComposer("");
-    setProjectPickerOpen(false);
     notify(title + " 已准备好，输入第一个问题即可开始");
     window.setTimeout(() => composerRef.current?.focus(), 80);
   };
+  useEffect(() => {
+    const root = workspace.nodes.find((node) => node.parentId === null);
+    if (!root) return;
+    setSavedConversations((current) => {
+      const item = {
+        id: workspace.id,
+        title: root.title,
+        workspace,
+        updatedAt: Date.now(),
+      };
+      const next = [
+        item,
+        ...current.filter((entry) => entry.id !== workspace.id),
+      ].slice(0, 20);
+      localStorage.setItem("mycelium.conversations.v1", JSON.stringify(next));
+      return next;
+    });
+  }, [workspace]);
+  const restoreConversation = (item: { workspace: WorkspaceState }) => {
+    setWorkspace(item.workspace);
+    setSelectedId(item.workspace.activeNodeId);
+    setRuntimeStatus("offline");
+    setComposer("");
+  };
+  const projectRows = [
+    {
+      title: "BackDesk Runtime",
+      cwd: "C:\\mine\\codes\\BackDesk",
+      icon: Terminal,
+    },
+    { title: "edy", cwd: "C:\\mine\\codes\\edy", icon: FolderOpen },
+    { title: "mycelium", cwd: "C:\\mine\\codes\\mycelium", icon: Network },
+  ];
   const startEmptySession = () =>
     startWorkspace(workspace.title, workspace.cwd, "开始一段新的探索");
+  const pickWorkspace = async () => {
+    try {
+      const tauriWindow = window as Window & { __TAURI_INTERNALS__?: unknown };
+      let cwd: string | null = null;
+      if (tauriWindow.__TAURI_INTERNALS__) {
+        const { invoke } = await import("@tauri-apps/api/core");
+        cwd = await invoke<string | null>("pick_workspace");
+      } else {
+        const response = await fetch("/api/workspaces/pick", {
+          method: "POST",
+          headers: { "X-Mycelium": "1" },
+        });
+        if (response.ok)
+          cwd = ((await response.json()) as { cwd?: string }).cwd ?? null;
+      }
+      if (!cwd) return;
+      const title = cwd.split(/[\\/]/).filter(Boolean).pop() ?? "Workspace";
+      startWorkspace(title, cwd, "从 " + title + " 开始探索");
+    } catch (error) {
+      notify(error instanceof Error ? error.message : "无法打开目录选择器");
+    }
+  };
   const copyContext = async () => {
     const context = path
       .map(
@@ -296,13 +383,23 @@ function App() {
     if (runtimeStatus !== "offline") return;
     setRuntimeStatus("connecting");
     try {
-      const response = await fetch("/api/codex/start", {
-        method: "POST",
-        headers: { "Content-Type": "application/json", "X-Mycelium": "1" },
-        body: JSON.stringify({ cwd: workspace.cwd }),
-      });
-      if (!response.ok) throw new Error("Codex app-server unavailable");
-      const payload = (await response.json()) as { threadId?: string };
+      const isTauri = Boolean((window as TauriWindow).__TAURI_INTERNALS__);
+      const payload = isTauri
+        ? await invokeTauri<{ threadId?: string }>("codex_start", {
+            cwd: workspace.cwd,
+          })
+        : await (async () => {
+            const response = await fetch("/api/codex/start", {
+              method: "POST",
+              headers: {
+                "Content-Type": "application/json",
+                "X-Mycelium": "1",
+              },
+              body: JSON.stringify({ cwd: workspace.cwd }),
+            });
+            if (!response.ok) throw new Error("Codex app-server unavailable");
+            return response.json() as Promise<{ threadId?: string }>;
+          })();
       setWorkspace((current) => ({
         ...current,
         runtime: "codex",
@@ -386,38 +483,59 @@ function App() {
     setBusy(true);
     setRuntimeStatus("connecting");
     try {
-      const response = await fetch("/api/codex/turn", {
-        method: "POST",
-        headers: { "Content-Type": "application/json", "X-Mycelium": "1" },
-        body: JSON.stringify({
-          threadId: workspace.activeThreadId,
-          parentNodeId: selected.id,
-          prompt: text,
-          cwd: workspace.cwd,
-        }),
-      });
-      if (!response.ok) throw new Error("Codex bridge unavailable");
-      const payload = (await response.json()) as {
+      const isTauri = Boolean((window as TauriWindow).__TAURI_INTERNALS__);
+      const payload = isTauri
+        ? await invokeTauri<{
+            answer?: string;
+            threadId?: string;
+            turnId?: string;
+          }>("codex_turn", {
+            threadId: workspace.activeThreadId,
+            prompt: text,
+            cwd: workspace.cwd,
+          })
+        : await (async () => {
+            const response = await fetch("/api/codex/turn", {
+              method: "POST",
+              headers: {
+                "Content-Type": "application/json",
+                "X-Mycelium": "1",
+              },
+              body: JSON.stringify({
+                threadId: workspace.activeThreadId,
+                parentNodeId: selected.id,
+                prompt: text,
+                cwd: workspace.cwd,
+              }),
+            });
+            if (!response.ok) throw new Error("Codex bridge unavailable");
+            return response.json() as Promise<{
+              answer?: string;
+              threadId?: string;
+              turnId?: string;
+            }>;
+          })();
+      const answerPayload = payload as {
         answer?: string;
         threadId?: string;
         turnId?: string;
       };
       updateNode(questionId, {
         status: "answered",
-        threadId: payload.threadId ?? workspace.activeThreadId,
-        turnId: payload.turnId,
+        threadId: answerPayload.threadId ?? workspace.activeThreadId,
+        turnId: answerPayload.turnId,
       });
       const answerId = createNode(
         "answer",
         "Codex 回答",
-        payload.answer ?? "Codex 返回了空回答。",
+        answerPayload.answer ?? "Codex 返回了空回答。",
         questionId,
         "codex",
         "answered",
       );
       updateNode(answerId, {
-        threadId: payload.threadId ?? workspace.activeThreadId,
-        turnId: payload.turnId,
+        threadId: answerPayload.threadId ?? workspace.activeThreadId,
+        turnId: answerPayload.turnId,
       });
       setRuntimeStatus("connected");
     } catch {
@@ -440,19 +558,40 @@ function App() {
       return;
     }
     try {
-      const response = await fetch("/api/codex/fork", {
-        method: "POST",
-        headers: { "Content-Type": "application/json", "X-Mycelium": "1" },
-        body: JSON.stringify({
-          threadId: node.threadId,
-          lastTurnId: node.turnId,
-        }),
-      });
-      if (!response.ok) throw new Error("fork unavailable");
-      const payload = (await response.json()) as {
+      const isTauri = Boolean((window as TauriWindow).__TAURI_INTERNALS__);
+      const payload = isTauri
+        ? {
+            thread: await invokeTauri<unknown>("codex_fork", {
+              threadId: node.threadId,
+              lastTurnId: node.turnId,
+            }),
+          }
+        : await (async () => {
+            const response = await fetch("/api/codex/fork", {
+              method: "POST",
+              headers: {
+                "Content-Type": "application/json",
+                "X-Mycelium": "1",
+              },
+              body: JSON.stringify({
+                threadId: node.threadId,
+                lastTurnId: node.turnId,
+              }),
+            });
+            if (!response.ok) throw new Error("fork unavailable");
+            return response.json() as Promise<{
+              thread?: { thread?: { id?: string }; id?: string };
+            }>;
+          })();
+      const forkPayload = payload as {
         thread?: { thread?: { id?: string }; id?: string };
       };
-      const childThreadId = payload.thread?.thread?.id ?? payload.thread?.id;
+      const childThreadId =
+        forkPayload.thread?.thread?.id ??
+        forkPayload.thread?.id ??
+        (typeof payload.thread === "object" && payload.thread !== null
+          ? (payload.thread as { id?: string }).id
+          : undefined);
       if (!childThreadId) throw new Error("Codex 没有返回新的 threadId");
       const childId = createNode(
         "question",
@@ -570,14 +709,6 @@ function App() {
             <small>conversation graph for codex</small>
           </div>
         </div>
-        <button
-          type="button"
-          className="workspace-picker"
-          onClick={() => setProjectPickerOpen(true)}
-        >
-          <span className="runtime-dot" /> {workspace.title}
-          <ChevronDown size={14} aria-hidden="true" />
-        </button>
         <div className="topbar-fill" />
         <button
           type="button"
@@ -611,7 +742,13 @@ function App() {
         </button>
       </header>
       <aside className="session-sidebar" aria-label="会话导航">
-        <div className="sidebar-project">
+        <button
+          type="button"
+          className="sidebar-project"
+          onClick={() => setProjectListOpen((open) => !open)}
+          aria-label="展开项目列表"
+          aria-expanded={projectListOpen}
+        >
           <span className="project-glyph">
             <Terminal size={16} aria-hidden="true" />
           </span>
@@ -619,8 +756,71 @@ function App() {
             <strong>{workspace.title}</strong>
             <small>{workspace.cwd}</small>
           </div>
-          <FolderOpen size={15} aria-hidden="true" />
-        </div>
+          <ChevronDown
+            size={15}
+            className={projectListOpen ? "chevron-open" : ""}
+            aria-hidden="true"
+          />
+        </button>
+        {projectListOpen ? (
+          <div className="project-nav-list">
+            <div className="sidebar-mini-label">PROJECTS</div>
+            {projectRows.map((project) => {
+              const Icon = project.icon;
+              const active = project.cwd === workspace.cwd;
+              return (
+                <button
+                  type="button"
+                  key={project.cwd}
+                  className={
+                    active ? "project-nav-row is-active" : "project-nav-row"
+                  }
+                  onClick={() =>
+                    startWorkspace(
+                      project.title,
+                      project.cwd,
+                      "从 " + project.title + " 开始探索",
+                    )
+                  }
+                >
+                  <Icon size={14} aria-hidden="true" />
+                  <span>{project.title}</span>
+                  {active ? <span className="project-active-dot" /> : null}
+                </button>
+              );
+            })}
+            <button
+              type="button"
+              className="add-project-row"
+              onClick={pickWorkspace}
+            >
+              <FolderOpen size={14} aria-hidden="true" />
+              <span>选择本地项目目录</span>
+              <Plus size={13} aria-hidden="true" />
+            </button>
+            <div className="sidebar-mini-label conversation-label">
+              CONVERSATIONS
+            </div>
+            {savedConversations.slice(0, 8).map((conversation) => (
+              <button
+                type="button"
+                key={conversation.id}
+                className={
+                  conversation.id === workspace.id
+                    ? "conversation-row is-active"
+                    : "conversation-row"
+                }
+                onClick={() => restoreConversation(conversation)}
+              >
+                <MessageCircle size={13} aria-hidden="true" />
+                <span>{conversation.title}</span>
+                {conversation.id === workspace.id ? (
+                  <span className="project-active-dot" />
+                ) : null}
+              </button>
+            ))}
+          </div>
+        ) : null}
         <div className="sidebar-heading">
           SESSIONS{" "}
           <button
@@ -951,116 +1151,6 @@ function App() {
           </aside>
         </div>
       </main>
-      {projectPickerOpen ? (
-        <div
-          className="project-modal-backdrop"
-          role="presentation"
-          onMouseDown={() => setProjectPickerOpen(false)}
-        >
-          <div
-            className="project-modal"
-            role="dialog"
-            aria-modal="true"
-            aria-label="选择项目工作区"
-            onMouseDown={(event) => event.stopPropagation()}
-          >
-            <div className="modal-header">
-              <div>
-                <span className="eyebrow">WORKSPACE</span>
-                <h2>选择要对话的项目</h2>
-              </div>
-              <button
-                type="button"
-                className="icon-button"
-                onClick={() => setProjectPickerOpen(false)}
-                aria-label="关闭"
-              >
-                <X size={16} aria-hidden="true" />
-              </button>
-            </div>
-            <div className="project-options">
-              <button
-                type="button"
-                onClick={() =>
-                  startWorkspace(
-                    "BackDesk Runtime",
-                    "C:\\mine\\codes\\BackDesk",
-                    "从 BackDesk 开始探索",
-                  )
-                }
-              >
-                <Terminal size={16} aria-hidden="true" />
-                <span>
-                  <strong>BackDesk Runtime</strong>
-                  <small>C:\\mine\\codes\\BackDesk</small>
-                </span>
-                <ArrowRight size={14} aria-hidden="true" />
-              </button>
-              <button
-                type="button"
-                onClick={() =>
-                  startWorkspace(
-                    "edy",
-                    "C:\\mine\\codes\\edy",
-                    "从 edy 开始探索",
-                  )
-                }
-              >
-                <FolderOpen size={16} aria-hidden="true" />
-                <span>
-                  <strong>edy</strong>
-                  <small>C:\\mine\\codes\\edy</small>
-                </span>
-                <ArrowRight size={14} aria-hidden="true" />
-              </button>
-              <button
-                type="button"
-                onClick={() =>
-                  startWorkspace(
-                    "mycelium",
-                    "C:\\mine\\codes\\mycelium",
-                    "从 mycelium 开始探索",
-                  )
-                }
-              >
-                <Network size={16} aria-hidden="true" />
-                <span>
-                  <strong>mycelium</strong>
-                  <small>C:\\mine\\codes\\mycelium</small>
-                </span>
-                <ArrowRight size={14} aria-hidden="true" />
-              </button>
-            </div>
-            <div className="custom-project">
-              <label htmlFor="custom-project-path">其他工作目录</label>
-              <div>
-                <input
-                  id="custom-project-path"
-                  value={customProjectPath}
-                  onChange={(event) => setCustomProjectPath(event.target.value)}
-                  placeholder="例如 C:\\mine\\codes\\edy"
-                />
-                <button
-                  type="button"
-                  disabled={!customProjectPath.trim()}
-                  onClick={() =>
-                    startWorkspace(
-                      customProjectPath
-                        .trim()
-                        .split(/[\\\\/]/)
-                        .pop() || "Custom workspace",
-                      customProjectPath.trim(),
-                      "开始新的项目探索",
-                    )
-                  }
-                >
-                  开始
-                </button>
-              </div>
-            </div>
-          </div>
-        </div>
-      ) : null}
       <AnimatePresence>
         {toast ? (
           <motion.div

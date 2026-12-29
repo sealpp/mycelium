@@ -262,6 +262,15 @@ kbd {
   align-items: center;
   gap: 9px;
   padding: 16px 12px 13px;
+  width: 100%;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.sidebar-project:hover {
+  background: #142033;
 }
 .project-glyph {
   display: grid;
@@ -1153,6 +1162,105 @@ kbd {
     transition-duration: 0.01ms !important;
     animation-duration: 0.01ms !important;
   }
+}
+
+.native-folder-button {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 58px;
+  margin-bottom: 9px;
+  padding: 9px 10px;
+  border: 1px solid rgba(98, 227, 152, 0.45);
+  border-radius: 9px;
+  background: rgba(98, 227, 152, 0.1);
+  color: #dcefe4;
+  text-align: left;
+}
+.native-folder-button:hover {
+  border-color: var(--green);
+  background: rgba(98, 227, 152, 0.18);
+}
+.native-folder-button span {
+  flex: 1;
+}
+.native-folder-button strong,
+.native-folder-button small {
+  display: block;
+}
+.sidebar-project .chevron-open {
+  transform: rotate(180deg);
+  transition: transform 0.18s ease;
+}
+.project-nav-list {
+  padding: 0 10px 8px;
+  border-bottom: 1px solid rgba(55, 74, 103, 0.38);
+}
+.sidebar-mini-label {
+  padding: 6px 7px 5px;
+  color: #71859f;
+  font-family: var(--mono);
+  font-size: 8px;
+  letter-spacing: 0.13em;
+}
+.conversation-label {
+  margin-top: 7px;
+}
+.project-nav-row,
+.conversation-row,
+.add-project-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  min-height: 30px;
+  padding: 0 8px;
+  border-radius: 6px;
+  background: transparent;
+  color: #a6b5c8;
+  text-align: left;
+  font-size: 10px;
+}
+.project-nav-row:hover,
+.conversation-row:hover,
+.add-project-row:hover {
+  background: #16253a;
+  color: white;
+}
+.project-nav-row span:nth-child(2),
+.conversation-row span:nth-child(2),
+.add-project-row span:nth-child(2) {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.project-nav-row.is-active,
+.conversation-row.is-active {
+  background: rgba(91, 213, 245, 0.1);
+  color: #e5f8ff;
+}
+.project-active-dot {
+  flex: 0 0 6px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--green);
+  box-shadow: 0 0 8px rgba(98, 227, 152, 0.8);
+}
+.add-project-row {
+  margin-top: 4px;
+  border: 1px dashed rgba(91, 213, 245, 0.25);
+  color: #7f9db6;
+}
+.native-folder-button strong {
+  font-size: 12px;
+}
+.native-folder-button small {
+  margin-top: 4px;
+  color: #8db39a;
+  font-size: 8px;
 }
 
 /* Visual hierarchy and motion polish */

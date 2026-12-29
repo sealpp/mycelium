@@ -31,6 +31,15 @@ Mycelium（脉络）是一个以项目代码为锚点的探索式理解助手。
 
 参考仓库只存放在被忽略的 refs/ 目录，不会进入公开仓库历史或发布资产。
 
+## 桌面版
+
+桌面版使用 Tauri 2，负责原生目录选择和 Codex app-server 进程管理。
+
+    npm run desktop:dev
+    npm run desktop:build
+
+Windows 可执行文件输出在 src-tauri/target/release/mycelium.exe。安装包构建还需要 WiX 网络下载，无法下载时可以直接使用这个 exe。
+
 ## 本地准备
 
     git clone git@github.com:sealpp/mycelium.git
