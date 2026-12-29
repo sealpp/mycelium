@@ -964,6 +964,20 @@ kbd {
 .approval-card-actions button:hover { border-color: #f3c881; background: #4c3822; color: white; }
 .approval-card-actions .approval-decline { color: #ffb3b3; border-color: rgba(255, 137, 137, 0.42); }
 .approval-card-actions .approval-accept { background: #6c5129; border-color: #d5a85f; color: #fff1d4; }
+.runtime-warning-card {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 12px 0;
+  padding: 10px 11px;
+  border: 1px solid rgba(255, 137, 137, 0.42);
+  border-radius: 8px;
+  background: rgba(89, 35, 42, 0.28);
+  color: #ffc5c5;
+  font-size: 10px;
+  line-height: 1.45;
+}
+.runtime-warning-card svg { flex: 0 0 auto; color: #ff9898; }
 .composer {
   flex: 0 0 auto;
   margin: 0 14px 14px;

@@ -286,6 +286,7 @@ function App() {
     messageId: string;
   } | null>(null);
   const [busy, setBusy] = useState(false);
+  const [runtimeWarning, setRuntimeWarning] = useState<string | null>(null);
   const [pendingApproval, setPendingApproval] = useState<{
     requestId: string | number;
     kind: string;
@@ -467,6 +468,7 @@ function App() {
     setWorkspace(next);
     setSelectedId("");
     setComposer("");
+    setRuntimeWarning(null);
     setRuntimeStatus("offline");
     autoConnectedProject.current = "";
     setSearchQuery("");
@@ -1031,6 +1033,14 @@ function App() {
         evidence?: Array<{ kind?: string; title?: string; body?: string }>;
       };
       const answerText = answerPayload.answer ?? "Codex 返回了空回答。";
+      const runtimeFailure = answerPayload.evidence?.some((item) =>
+        (item.body ?? "").toLowerCase().includes("runtime provisioning service is unavailable"),
+      );
+      setRuntimeWarning(
+        runtimeFailure
+          ? "Codex 已返回回答，但本机 shell runtime 暂不可用。命令证据已保留，命令本身没有成功执行。"
+          : null,
+      );
       appendMessage(
         questionId,
         {
@@ -1738,6 +1748,12 @@ function App() {
                     <button type="button" className="approval-accept-session" onClick={() => void decideApproval("acceptForSession")}>本次会话允许</button>
                     <button type="button" className="approval-accept" onClick={() => void decideApproval("accept")}>允许一次</button>
                   </div>
+                </div>
+              ) : null}
+              {runtimeWarning ? (
+                <div className="runtime-warning-card" role="status">
+                  <AlertCircle size={15} aria-hidden="true" />
+                  <span>{runtimeWarning}</span>
                 </div>
               ) : null}
               {selected.kind === "question" &&
