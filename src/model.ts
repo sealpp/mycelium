@@ -1,5 +1,14 @@
 export type NodeKind = "root" | "question" | "answer" | "concept" | "evidence";
 export type NodeStatus = "open" | "working" | "answered" | "mastered";
+export type MessageRole = "user" | "assistant" | "tool";
+
+export type ConversationMessage = {
+  id: string;
+  role: MessageRole;
+  text: string;
+  turnId?: string;
+  createdAt: number;
+};
 
 export type ConversationNode = {
   id: string;
@@ -17,6 +26,7 @@ export type ConversationNode = {
   createdAt: number;
   childrenCount: number;
   mainline?: boolean;
+  messages: ConversationMessage[];
 };
 
 export type ConversationEdge = { id: string; source: string; target: string; label: string };

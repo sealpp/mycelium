@@ -135,9 +135,8 @@ export function codexApiMiddleware(): (
         const body = await readBody(req);
         if (req.method === "POST" && url.pathname === "/api/codex/start") {
           await client.start();
-          const result = await client.startThread({
-            cwd: text(body.cwd) || process.cwd(),
-          });
+          const requestedThreadId = text(body.threadId);
+          const result = requestedThreadId ? await client.resumeThread(requestedThreadId) : await client.startThread({ cwd: text(body.cwd) || process.cwd() });
           activeThreadId =
             text(object(object(result).thread).id) || text(object(result).id);
           return respond(res, 200, {

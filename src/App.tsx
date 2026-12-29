@@ -56,6 +56,7 @@ import {
   getNode,
   getPath,
   type ConversationEdge,
+  type ConversationMessage,
   type ConversationNode,
   type NodeKind,
   type NodeStatus,
@@ -66,7 +67,7 @@ import {
 
 type GraphNodeData = { node: ConversationNode; selected: boolean };
 type GraphNode = Node<GraphNodeData, "conversation">;
-const STORAGE_KEY = "mycelium.workspace.v3";
+const STORAGE_KEY = "mycelium.workspace.v4";
 const PROJECTS_KEY = "mycelium.projects.v1";
 const CONVERSATIONS_KEY = "mycelium.conversations.v2";
 
@@ -113,6 +114,7 @@ const emptyNode: ConversationNode = {
   depth: 0,
   createdAt: 0,
   childrenCount: 0,
+  messages: [],
 };
 
 function ConversationGraphNode({ data }: NodeProps<GraphNode>) {
@@ -422,7 +424,10 @@ function App() {
   };
   const connectCodex = async () => {
     if (runtimeStatus !== "offline") return;
-    if (!workspace.cwd) { notify("请先在左侧项目视图选择工作目录"); return; }
+    if (!workspace.cwd) {
+      notify("请先在左侧项目视图选择工作目录");
+      return;
+    }
     setRuntimeStatus("connecting");
     try {
       const isTauri = Boolean((window as TauriWindow).__TAURI_INTERNALS__);
@@ -451,7 +456,10 @@ function App() {
       notify("Codex 已连接，后续问题会在同一 workspace 中继续");
     } catch (error) {
       setRuntimeStatus("offline");
-      notify("Codex 连接失败: " + (error instanceof Error ? error.message : String(error)));
+      notify(
+        "Codex 连接失败: " +
+          (error instanceof Error ? error.message : String(error)),
+      );
     }
   };
   const selectNode = (id: string) => {
@@ -465,6 +473,19 @@ function App() {
         node.id === id ? { ...node, ...patch } : node,
       ),
     }));
+  const appendMessage = (
+    id: string,
+    message: ConversationMessage,
+    patch: Partial<ConversationNode> = {},
+  ) =>
+    setWorkspace((current) => ({
+      ...current,
+      nodes: current.nodes.map((node) =>
+        node.id === id
+          ? { ...node, ...patch, messages: [...(node.messages ?? []), message] }
+          : node,
+      ),
+    }));
   const createNode = (
     kind: NodeKind,
     title: string,
@@ -472,6 +493,7 @@ function App() {
     parentId: string | null,
     source: ConversationNode["source"] = "user",
     status: NodeStatus = "open",
+    initialMessages: ConversationMessage[] = [],
   ) => {
     const id = "node-" + Date.now();
     const parent = parentId ? getNode(workspace.nodes, parentId) : undefined;
@@ -487,6 +509,7 @@ function App() {
       depth: (parent?.depth ?? 0) + 1,
       createdAt: Date.now(),
       childrenCount: 0,
+      messages: initialMessages,
     };
     const edge: ConversationEdge | null = parentId
       ? {
@@ -517,14 +540,23 @@ function App() {
     if (!text || busy) return;
     setComposer("");
     const parentId = selected.id === emptyNode.id ? null : selected.id;
-    const questionId = createNode(
-      "question",
-      text.slice(0, 64),
+    const questionMessage: ConversationMessage = {
+      id: "message-" + Date.now(),
+      role: "user",
       text,
-      parentId,
-      "user",
-      "working",
-    );
+      createdAt: Date.now(),
+    };
+    const questionId = parentId
+      ? selected.id
+      : createNode("root", text.slice(0, 64), text, null, "user", "working", [
+          questionMessage,
+        ]);
+    if (parentId)
+      appendMessage(questionId, questionMessage, {
+        status: "working",
+        body: text,
+        excerpt: text.slice(0, 100),
+      });
     setBusy(true);
     setRuntimeStatus("connecting");
     try {
@@ -535,7 +567,7 @@ function App() {
             threadId?: string;
             turnId?: string;
           }>("codex_turn", {
-            threadId: workspace.activeThreadId,
+            threadId: workspace.activeThreadId || selected.threadId || "",
             prompt: text,
             cwd: workspace.cwd,
           })
@@ -565,23 +597,26 @@ function App() {
         threadId?: string;
         turnId?: string;
       };
-      updateNode(questionId, {
-        status: "answered",
-        threadId: answerPayload.threadId ?? workspace.activeThreadId,
-        turnId: answerPayload.turnId,
-      });
-      const answerId = createNode(
-        "answer",
-        "Codex 回答",
-        answerPayload.answer ?? "Codex 返回了空回答。",
+      appendMessage(
         questionId,
-        "codex",
-        "answered",
+        {
+          id: "message-" + (payload.turnId ?? Date.now()),
+          role: "assistant",
+          text: answerPayload.answer ?? "Codex 返回了空回答。",
+          turnId: answerPayload.turnId,
+          createdAt: Date.now(),
+        },
+        {
+          status: "answered",
+          body: answerPayload.answer ?? "Codex 返回了空回答。",
+          excerpt: (answerPayload.answer ?? "Codex 返回了空回答。").slice(
+            0,
+            100,
+          ),
+          threadId: answerPayload.threadId ?? workspace.activeThreadId,
+          turnId: answerPayload.turnId,
+        },
       );
-      updateNode(answerId, {
-        threadId: answerPayload.threadId ?? workspace.activeThreadId,
-        turnId: answerPayload.turnId,
-      });
       setRuntimeStatus("connected");
     } catch {
       updateNode(questionId, { status: "open" });
@@ -690,6 +725,14 @@ function App() {
             depth,
             createdAt: Date.now(),
             childrenCount: 1,
+            messages: [
+              {
+                id: "message-" + questionId,
+                role: "user",
+                text: turn.question,
+                createdAt: Date.now(),
+              },
+            ],
           });
           if (parentId)
             importedEdges.push({
@@ -710,6 +753,14 @@ function App() {
             depth: depth + 1,
             createdAt: Date.now(),
             childrenCount: 0,
+            messages: [
+              {
+                id: "message-" + answerId,
+                role: "assistant",
+                text: turn.answer,
+                createdAt: Date.now(),
+              },
+            ],
           });
           importedEdges.push({
             id: "edge-" + answerId,
@@ -1063,54 +1114,50 @@ function App() {
                   </button>
                 </div>
               ) : (
-                path.map((node) => (
+                (selected.messages ?? []).map((message) => (
                   <motion.article
-                    className={
-                      "message-card kind-" +
-                      node.kind +
-                      (node.id === selected.id ? " is-current" : "")
-                    }
-                    key={node.id}
+                    className={"message-card message-" + message.role}
+                    key={message.id}
                     initial={{ opacity: 0, y: 6 }}
                     animate={{ opacity: 1, y: 0 }}
                     transition={{ duration: 0.18 }}
                   >
                     <div className="message-meta">
                       <span className="message-kind">
-                        {kindMeta[node.kind].label}
+                        {message.role === "user"
+                          ? "YOU"
+                          : message.role === "assistant"
+                            ? "CODEX"
+                            : "TOOL"}
                       </span>
-                      <span>{node.source}</span>
-                      <span>level {node.depth}</span>
-                      {node.status === "mastered" ? (
+                      {selected.status === "mastered" ? (
                         <span className="mastery">
                           <Check size={11} aria-hidden="true" /> mastered
                         </span>
                       ) : null}
                     </div>
-                    <h2>{node.title}</h2>
-                    <p>{node.body}</p>
-                    {node.kind === "answer" ? (
+                    <p>{message.text}</p>
+                    {message.role === "assistant" ? (
                       <div className="answer-actions">
                         <button
                           type="button"
-                          onClick={() => void forkFromAnswer(node)}
+                          onClick={() => void forkFromAnswer(selected)}
                         >
-                          <GitBranch size={13} aria-hidden="true" /> Fork from
-                          answer
+                          <GitBranch size={13} aria-hidden="true" /> 引出分支
                         </button>
                         <button
                           type="button"
                           onClick={() =>
-                            updateNode(node.id, {
+                            updateNode(selected.id, {
                               status:
-                                node.status === "mastered"
+                                selected.status === "mastered"
                                   ? "answered"
                                   : "mastered",
                             })
                           }
                         >
                           <BookmarkCheck size={13} aria-hidden="true" />{" "}
-                          {node.status === "mastered" ? "Unmark" : "Master"}
+                          {selected.status === "mastered" ? "取消掌握" : "掌握"}
                         </button>
                       </div>
                     ) : null}

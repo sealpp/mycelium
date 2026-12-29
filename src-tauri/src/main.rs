@@ -159,9 +159,9 @@ fn codex_status(state: State<'_, Arc<CodexState>>) -> CodexStatus {
 }
 
 #[tauri::command(rename_all = "camelCase")]
-async fn codex_start(cwd: String, state: State<'_, Arc<CodexState>>) -> Result<CodexStartResult, String> {
+async fn codex_start(cwd: String, thread_id: Option<String>, state: State<'_, Arc<CodexState>>) -> Result<CodexStartResult, String> {
     let state = state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || { let mut process = start_process(&cwd)?; process.initialize()?; let result = process.send("thread/start", json!({ "cwd": cwd }))?; let thread_id = nested_id(&result).ok_or_else(|| "Codex 没有返回 threadId".to_owned())?; process.thread_id = Some(thread_id.clone()); *state.process.lock().map_err(|_| "Codex state lock poisoned".to_owned())? = Some(process); Ok(CodexStartResult { thread_id }) }).await.map_err(|error| format!("Codex 启动任务失败: {error}"))?
+    tauri::async_runtime::spawn_blocking(move || { let mut process = start_process(&cwd)?; process.initialize()?; let result = match thread_id.as_deref() { Some(thread_id) if !thread_id.is_empty() => process.send("thread/resume", json!({ "threadId": thread_id, "excludeTurns": true }))?, _ => process.send("thread/start", json!({ "cwd": cwd }))? }; let thread_id = nested_id(&result).ok_or_else(|| "Codex 没有返回 threadId".to_owned())?; process.thread_id = Some(thread_id.clone()); *state.process.lock().map_err(|_| "Codex state lock poisoned".to_owned())? = Some(process); Ok(CodexStartResult { thread_id }) }).await.map_err(|error| format!("Codex 启动任务失败: {error}"))?
 }
 
 #[tauri::command(rename_all = "camelCase")]
