@@ -1180,7 +1180,7 @@ function App() {
                           <span>{conversation.title}</span>
                         </button>
                       ))}
-                      {children.length > limit ? (
+                      {children.length > limit && limit <= 4 ? (
                         <button
                           type="button"
                           className="sidebar-more"
@@ -1193,7 +1193,7 @@ function App() {
                         >
                           显示更多
                         </button>
-                      ) : children.length > 4 ? (
+                      ) : children.length > 4 && limit > 4 ? (
                         <button
                           type="button"
                           className="sidebar-more"
