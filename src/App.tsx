@@ -210,6 +210,18 @@ function App() {
     window.addEventListener("keydown", handler);
     return () => window.removeEventListener("keydown", handler);
   }, []);
+  useEffect(() => {
+    void fetch("/api/codex/status", { headers: { "X-Mycelium": "1" } })
+      .then((response) =>
+        response.ok
+          ? (response.json() as Promise<{ connected?: boolean }>)
+          : null,
+      )
+      .then((payload) => {
+        if (payload?.connected) setRuntimeStatus("connected");
+      })
+      .catch(() => undefined);
+  }, []);
   const notify = (message: string) => {
     setToast(message);
     window.setTimeout(() => setToast(null), 2600);
