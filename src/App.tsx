@@ -448,9 +448,9 @@ function App() {
       }));
       setRuntimeStatus("connected");
       notify("Codex 已连接，后续问题会在同一 workspace 中继续");
-    } catch {
+    } catch (error) {
       setRuntimeStatus("offline");
-      notify("无法连接 Codex app-server，请确认 Codex 已登录");
+      notify("Codex 连接失败: " + (error instanceof Error ? error.message : String(error)));
     }
   };
   const selectNode = (id: string) => {
