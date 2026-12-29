@@ -101,6 +101,12 @@ function ConversationGraphNode({ data }: NodeProps<GraphNode>) {
       tabIndex={0}
       aria-label={data.node.title + "，" + meta.label}
       aria-pressed={data.selected}
+      onKeyDown={(event) => {
+        if (event.key === "Enter" || event.key === " ") {
+          event.preventDefault();
+          event.currentTarget.click();
+        }
+      }}
     >
       <Handle type="target" position={Position.Left} className="graph-handle" />
       <div className="graph-node-kicker">

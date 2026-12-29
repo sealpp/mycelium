@@ -1154,3 +1154,167 @@ kbd {
     animation-duration: 0.01ms !important;
   }
 }
+
+/* Visual hierarchy and motion polish */
+.mycelium-app {
+  position: relative;
+}
+.mycelium-app::after {
+  content: "";
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  background:
+    radial-gradient(
+      circle at 72% 28%,
+      rgba(91, 213, 245, 0.08),
+      transparent 22%
+    ),
+    radial-gradient(
+      circle at 32% 72%,
+      rgba(98, 227, 152, 0.06),
+      transparent 20%
+    );
+  opacity: 0.72;
+  animation: ambient-breathe 6s ease-in-out infinite alternate;
+}
+.mycelium-brand small {
+  opacity: 0.45;
+}
+.runtime-state.connected > span {
+  animation: status-pulse 1.8s ease-in-out infinite;
+}
+.workspace-health p,
+.composer-footer span {
+  display: none;
+}
+.chat-panel-header p {
+  opacity: 0.5;
+}
+.message-card.is-current {
+  animation: current-card 2.8s ease-in-out infinite;
+}
+.graph-canvas {
+  position: relative;
+  overflow: hidden;
+}
+.graph-canvas::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 1;
+  background: linear-gradient(
+    110deg,
+    transparent 0%,
+    rgba(91, 213, 245, 0.06) 48%,
+    transparent 56%
+  );
+  transform: translateX(-130%);
+  animation: graph-scan 8s ease-in-out infinite;
+}
+.conversation-graph-node.is-selected {
+  animation: node-focus 2.4s ease-in-out infinite;
+}
+.branch-row:hover svg:last-child {
+  transform: translateX(4px);
+  transition: transform 0.18s ease;
+}
+.branch-row svg:first-child {
+  opacity: 0.7;
+}
+.message-meta > span:not(:first-child):not(.mastery) {
+  opacity: 0.45;
+}
+
+@keyframes ambient-breathe {
+  from {
+    transform: scale(1);
+    opacity: 0.5;
+  }
+  to {
+    transform: scale(1.045);
+    opacity: 0.9;
+  }
+}
+@keyframes status-pulse {
+  0%,
+  100% {
+    box-shadow: 0 0 6px rgba(98, 227, 152, 0.5);
+  }
+  50% {
+    box-shadow: 0 0 18px rgba(98, 227, 152, 1);
+  }
+}
+@keyframes current-card {
+  0%,
+  100% {
+    box-shadow: 0 0 0 1px rgba(91, 213, 245, 0.12);
+  }
+  50% {
+    box-shadow:
+      0 0 0 1px rgba(91, 213, 245, 0.32),
+      0 0 24px rgba(91, 213, 245, 0.08);
+  }
+}
+@keyframes graph-scan {
+  0%,
+  30% {
+    transform: translateX(-130%);
+  }
+  55%,
+  100% {
+    transform: translateX(130%);
+  }
+}
+@keyframes node-focus {
+  0%,
+  100% {
+    box-shadow:
+      0 0 0 1px rgba(91, 213, 245, 0.22),
+      0 0 24px rgba(91, 213, 245, 0.12);
+  }
+  50% {
+    box-shadow:
+      0 0 0 1px rgba(91, 213, 245, 0.45),
+      0 0 34px rgba(91, 213, 245, 0.26);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .mycelium-app::after,
+  .runtime-state.connected > span,
+  .message-card.is-current,
+  .graph-canvas::before,
+  .conversation-graph-node.is-selected {
+    animation: none !important;
+  }
+}
+
+.branch-row svg:first-child {
+  animation: branch-pulse 2.2s ease-in-out infinite;
+}
+.graph-canvas .react-flow__edge-path {
+  stroke-dasharray: 6 10;
+  animation: edge-flow 2.7s linear infinite;
+}
+@keyframes branch-pulse {
+  0%,
+  100% {
+    color: #95a8bd;
+  }
+  50% {
+    color: #b49aff;
+    filter: drop-shadow(0 0 5px rgba(180, 154, 255, 0.75));
+  }
+}
+@keyframes edge-flow {
+  to {
+    stroke-dashoffset: -32;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .branch-row svg:first-child,
+  .graph-canvas .react-flow__edge-path {
+    animation: none !important;
+  }
+}
