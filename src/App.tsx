@@ -269,6 +269,7 @@ function App() {
   const [runtimeStatus, setRuntimeStatus] = useState<
     "offline" | "connecting" | "connected"
   >("offline");
+  const [runtimeProbeDone, setRuntimeProbeDone] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
   const [selectedPassage, setSelectedPassage] = useState<{
     text: string;
@@ -361,18 +362,26 @@ function App() {
   }, []);
   useEffect(() => {
     const statusRequest = Boolean((window as TauriWindow).__TAURI_INTERNALS__)
-      ? invokeTauri<{ connected?: boolean }>("codex_status", {})
+      ? invokeTauri<{ connected?: boolean; threadId?: string }>("codex_status", {})
       : fetch("/api/codex/status", { headers: { "X-Mycelium": "1" } }).then(
           (response) =>
             response.ok
-              ? (response.json() as Promise<{ connected?: boolean }>)
+              ? (response.json() as Promise<{ connected?: boolean; threadId?: string }>)
               : null,
         );
     void statusRequest
       .then((payload) => {
-        if (payload?.connected) setRuntimeStatus("connected");
+        if (payload?.connected && (!payload.threadId || !workspace.activeThreadId || payload.threadId === workspace.activeThreadId)) {
+          if (payload.threadId) {
+            setWorkspace((current) => ({ ...current, runtime: "codex", activeThreadId: payload.threadId ?? current.activeThreadId }));
+          }
+          setRuntimeStatus("connected");
+        }
+        setRuntimeProbeDone(true);
       })
-      .catch(() => undefined);
+      .catch(() => {
+        setRuntimeProbeDone(true);
+      });
   }, []);
   const notify = (message: string) => {
     setToast(message);
@@ -552,7 +561,7 @@ function App() {
       return payload.threadId ?? workspace.activeThreadId ?? null;
     } catch (error) {
       setRuntimeStatus("offline");
-      autoConnectedProject.current = "";
+      autoConnectedProject.current = workspace.projectId;
       notify(
         "Codex 连接失败: " +
           (error instanceof Error ? error.message : String(error)),
@@ -562,6 +571,7 @@ function App() {
   };
   useEffect(() => {
     if (
+      !runtimeProbeDone ||
       !workspace.projectId ||
       !workspace.cwd ||
       runtimeStatus !== "offline" ||
@@ -570,7 +580,7 @@ function App() {
       return;
     autoConnectedProject.current = workspace.projectId;
     void connectCodex();
-  }, [workspace.projectId, workspace.cwd]);
+  }, [workspace.projectId, workspace.cwd, runtimeStatus, runtimeProbeDone]);
   const selectNode = (id: string) => {
     setSelectedId(id);
     setWorkspace((current) => ({ ...current, activeNodeId: id }));

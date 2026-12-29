@@ -151,6 +151,7 @@ export function codexApiMiddleware(): (
           return respond(res, 200, {
             connected: client.isRunning(),
             transport: "codex-app-server",
+            threadId: activeThreadId,
           });
         if (req.method === "POST" && url.pathname === "/api/workspaces/pick") {
           const cwd = await pickWindowsFolder();
