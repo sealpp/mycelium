@@ -10,6 +10,15 @@ export type ConversationMessage = {
   createdAt: number;
 };
 
+export type ProjectScope = {
+  projectId: string;
+  cwd: string;
+  allowedRoots: string[];
+  branch?: string;
+  revision?: string;
+  mode: "workspace" | "read-only" | "comparison";
+};
+
 export type ConversationNode = {
   id: string;
   parentId: string | null;
@@ -27,6 +36,7 @@ export type ConversationNode = {
   childrenCount: number;
   mainline?: boolean;
   messages: ConversationMessage[];
+  scope: ProjectScope;
 };
 
 export type ConversationEdge = { id: string; source: string; target: string; label: string };
@@ -45,10 +55,12 @@ export type WorkspaceState = {
   nodes: ConversationNode[];
   edges: ConversationEdge[];
   activeNodeId: string;
+  scope: ProjectScope | null;
 };
 
 export function createEmptyWorkspace(projectId: string, title: string, cwd: string): WorkspaceState {
-  return { id: "workspace-" + Date.now(), projectId, title, cwd, runtime: "offline", activeThreadId: "", nodes: [], edges: [], activeNodeId: "" };
+  const scope = { projectId, cwd, allowedRoots: cwd ? [cwd] : [], mode: "workspace" as const };
+  return { id: "workspace-" + Date.now(), projectId, title, cwd, runtime: "offline", activeThreadId: "", nodes: [], edges: [], activeNodeId: "", scope };
 }
 
 export function getNode(nodes: ConversationNode[], id: string): ConversationNode | undefined { return nodes.find((node) => node.id === id); }

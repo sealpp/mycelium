@@ -94,7 +94,10 @@ function loadWorkspace(): WorkspaceState {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (raw) {
       const parsed = JSON.parse(raw) as WorkspaceState;
-      if (parsed && parsed.projectId) return parsed;
+      if (parsed && parsed.projectId) {
+        const scope = parsed.scope ?? { projectId: parsed.projectId, cwd: parsed.cwd, allowedRoots: parsed.cwd ? [parsed.cwd] : [], mode: "workspace" as const };
+        return { ...parsed, scope, nodes: parsed.nodes.map((node) => ({ ...node, messages: node.messages ?? [], scope: node.scope ?? scope })) };
+      }
     }
   } catch {
     // Use the fixture if storage is unavailable or malformed.
@@ -115,6 +118,7 @@ const emptyNode: ConversationNode = {
   createdAt: 0,
   childrenCount: 0,
   messages: [],
+  scope: { projectId: "", cwd: "", allowedRoots: [], mode: "workspace" },
 };
 
 function ConversationGraphNode({ data }: NodeProps<GraphNode>) {
@@ -237,6 +241,7 @@ function App() {
   const [graphView, setGraphView] = useState<"map" | "outline">("map");
   const fileInputRef = useRef<HTMLInputElement>(null);
   const composerRef = useRef<HTMLTextAreaElement>(null);
+  const autoConnectAttempted = useRef(false);
   const selected =
     getNode(workspace.nodes, selectedId) ?? workspace.nodes[0] ?? emptyNode;
   const path =
@@ -432,9 +437,7 @@ function App() {
     try {
       const isTauri = Boolean((window as TauriWindow).__TAURI_INTERNALS__);
       const payload = isTauri
-        ? await invokeTauri<{ threadId?: string }>("codex_start", {
-            cwd: workspace.cwd,
-          })
+        ? await invokeTauri<{ threadId?: string }>("codex_start", { cwd: workspace.cwd, threadId: workspace.activeThreadId || null })
         : await (async () => {
             const response = await fetch("/api/codex/start", {
               method: "POST",
@@ -442,7 +445,7 @@ function App() {
                 "Content-Type": "application/json",
                 "X-Mycelium": "1",
               },
-              body: JSON.stringify({ cwd: workspace.cwd }),
+                body: JSON.stringify({ cwd: workspace.cwd, threadId: workspace.activeThreadId || undefined }),
             });
             if (!response.ok) throw new Error("Codex app-server unavailable");
             return response.json() as Promise<{ threadId?: string }>;
@@ -462,6 +465,11 @@ function App() {
       );
     }
   };
+  useEffect(() => {
+    if (autoConnectAttempted.current || !workspace.projectId || !workspace.cwd || runtimeStatus !== "offline") return;
+    autoConnectAttempted.current = true;
+    void connectCodex();
+  }, [workspace.projectId, workspace.cwd]);
   const selectNode = (id: string) => {
     setSelectedId(id);
     setWorkspace((current) => ({ ...current, activeNodeId: id }));
@@ -510,6 +518,7 @@ function App() {
       createdAt: Date.now(),
       childrenCount: 0,
       messages: initialMessages,
+      scope: workspace.scope ?? { projectId: workspace.projectId, cwd: workspace.cwd, allowedRoots: workspace.cwd ? [workspace.cwd] : [], mode: "workspace" },
     };
     const edge: ConversationEdge | null = parentId
       ? {
@@ -733,6 +742,7 @@ function App() {
                 createdAt: Date.now(),
               },
             ],
+            scope: workspace.scope ?? { projectId: workspace.projectId, cwd: workspace.cwd, allowedRoots: workspace.cwd ? [workspace.cwd] : [], mode: "workspace" },
           });
           if (parentId)
             importedEdges.push({
@@ -761,6 +771,7 @@ function App() {
                 createdAt: Date.now(),
               },
             ],
+            scope: workspace.scope ?? { projectId: workspace.projectId, cwd: workspace.cwd, allowedRoots: workspace.cwd ? [workspace.cwd] : [], mode: "workspace" },
           });
           importedEdges.push({
             id: "edge-" + answerId,
