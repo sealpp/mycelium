@@ -6,6 +6,7 @@ import {
   type ChangeEvent,
   type FormEvent,
   type ReactNode,
+  type MouseEvent,
 } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import {
@@ -226,6 +227,12 @@ function App() {
     "offline" | "connecting" | "connected"
   >("offline");
   const [toast, setToast] = useState<string | null>(null);
+  const [selectedPassage, setSelectedPassage] = useState<{
+    text: string;
+    rect: DOMRect;
+    nodeId: string;
+    messageId: string;
+  } | null>(null);
   const [busy, setBusy] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const [sidebarView, setSidebarView] = useState<"projects" | "recent">(
@@ -527,6 +534,7 @@ function App() {
     source: ConversationNode["source"] = "user",
     status: NodeStatus = "open",
     initialMessages: ConversationMessage[] = [],
+    selectedPassageText = "",
   ) => {
     const id = "node-" + Date.now();
     const parent = parentId ? getNode(workspace.nodes, parentId) : undefined;
@@ -543,6 +551,7 @@ function App() {
       createdAt: Date.now(),
       childrenCount: 0,
       messages: initialMessages,
+      selectedPassage: selectedPassageText || undefined,
       scope: workspace.scope ?? {
         projectId: workspace.projectId,
         cwd: workspace.cwd,
@@ -572,6 +581,47 @@ function App() {
     }));
     setSelectedId(id);
     return id;
+  };
+  const handlePassageSelection = (
+    event: MouseEvent<HTMLElement>,
+    nodeId: string,
+    messageId: string,
+    role: string,
+  ) => {
+    if (role !== "assistant") return;
+    const selection = window.getSelection();
+    const text = selection?.toString().trim() ?? "";
+    if (!text || !selection?.rangeCount) return;
+    setSelectedPassage({
+      text,
+      rect: selection.getRangeAt(0).getBoundingClientRect(),
+      nodeId,
+      messageId,
+    });
+  };
+  const branchFromPassage = () => {
+    if (!selectedPassage) return;
+    const source = getNode(workspace.nodes, selectedPassage.nodeId);
+    if (!source) return;
+    createNode(
+      "question",
+      selectedPassage.text.slice(0, 64),
+      "围绕这段回答继续探索：\n\n" + selectedPassage.text,
+      source.id,
+      "user",
+      "open",
+      [
+        {
+          id: "message-" + Date.now(),
+          role: "user",
+          text: "围绕这段回答继续探索：\n\n" + selectedPassage.text,
+          createdAt: Date.now(),
+        },
+      ],
+      selectedPassage.text,
+    );
+    setSelectedPassage(null);
+    notify("已从选中文本引出分支");
   };
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -1187,7 +1237,18 @@ function App() {
                         </span>
                       ) : null}
                     </div>
-                    <p>{message.text}</p>
+                    <p
+                      onMouseUp={(event) =>
+                        handlePassageSelection(
+                          event,
+                          selected.id,
+                          message.id,
+                          message.role,
+                        )
+                      }
+                    >
+                      {message.text}
+                    </p>
                     {message.role === "assistant" ? (
                       <div className="answer-actions">
                         <button
@@ -1355,6 +1416,27 @@ function App() {
           </aside>
         </div>
       </main>
+      {selectedPassage ? (
+        <div
+          className="passage-action"
+          style={{
+            left: Math.min(selectedPassage.rect.left, window.innerWidth - 150),
+            top: Math.max(12, selectedPassage.rect.bottom + 8),
+          }}
+        >
+          <span>文本已选中</span>
+          <button type="button" onClick={branchFromPassage}>
+            <GitBranch size={13} aria-hidden="true" /> 引出分支
+          </button>
+          <button
+            type="button"
+            aria-label="取消文本选择"
+            onClick={() => setSelectedPassage(null)}
+          >
+            <X size={13} aria-hidden="true" />
+          </button>
+        </div>
+      ) : null}
       <AnimatePresence>
         {toast ? (
           <motion.div
