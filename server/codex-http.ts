@@ -90,7 +90,7 @@ function pickWindowsFolder(): Promise<string> {
   return new Promise((resolve, reject) => {
     if (process.platform !== "win32") return reject(new Error("当前系统没有可用的原生目录选择器"));
     const script = "Add-Type -AssemblyName System.Windows.Forms; $dialog = New-Object System.Windows.Forms.FolderBrowserDialog; $dialog.Description = '选择 Mycelium 工作目录'; $dialog.ShowNewFolderButton = $false; if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { [Console]::Write($dialog.SelectedPath) }";
-    const child = spawn("powershell.exe", ["-NoProfile", "-STA", "-Command", script], { windowsHide: false, stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawn("powershell.exe", ["-NoProfile", "-STA", "-Command", script], { windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
     let output = "";
     let error = "";
     child.stdout.on("data", (chunk: Buffer) => { output += chunk.toString("utf8"); });

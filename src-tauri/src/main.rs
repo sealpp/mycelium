@@ -238,7 +238,11 @@ fn resolve_codex_binary() -> String {
     }
     if cfg!(windows) {
         let command = "$source = (Get-Command codex.exe -ErrorAction SilentlyContinue).Source; if (-not $source) { $package = Get-AppxPackage -Name OpenAI.Codex -ErrorAction SilentlyContinue; if ($package) { $source = Join-Path $package.InstallLocation 'app\\resources\\codex.exe' } }; $source";
-        if let Ok(output) = Command::new("powershell.exe").args(["-NoProfile", "-Command", command]).output() {
+        let mut lookup = Command::new("powershell.exe");
+        lookup.args(["-NoProfile", "-Command", command]);
+        #[cfg(windows)]
+        lookup.creation_flags(0x08000000);
+        if let Ok(output) = lookup.output() {
             let path = String::from_utf8_lossy(&output.stdout).trim().to_owned();
             if !path.is_empty() { return path; }
         }
