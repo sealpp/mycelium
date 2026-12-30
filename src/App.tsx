@@ -28,11 +28,13 @@ import {
   MessageCircle,
   Network,
   Plus,
+  Pencil,
   Search,
   Send,
   Settings2,
   Sparkles,
   Terminal,
+  Trash2,
   X,
   type LucideIcon,
 } from "lucide-react";
@@ -291,6 +293,10 @@ function App() {
   const [inspectorOpen, setInspectorOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [selectedModel, setSelectedModel] = useState(() => localStorage.getItem("mycelium.model.v1") ?? "auto");
+  const [nodeMenu, setNodeMenu] = useState<{ nodeId: string; x: number; y: number } | null>(null);
+  const [renameNodeId, setRenameNodeId] = useState<string | null>(null);
+  const [renameValue, setRenameValue] = useState("");
+  const [deleteNodeId, setDeleteNodeId] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const [selectedPassage, setSelectedPassage] = useState<{
     text: string;
@@ -652,6 +658,77 @@ function App() {
     setSelectedId(id);
     setInspectorOpen(true);
     setWorkspace((current) => ({ ...current, activeNodeId: id }));
+  };
+  const descendantIds = (rootId: string, nodes: ConversationNode[]) => {
+    const ids = new Set([rootId]);
+    let changed = true;
+    while (changed) {
+      changed = false;
+      for (const node of nodes) {
+        if (node.parentId && ids.has(node.parentId) && !ids.has(node.id)) {
+          ids.add(node.id);
+          changed = true;
+        }
+      }
+    }
+    return ids;
+  };
+  const deleteNode = (nodeId: string) => {
+    const target = getNode(workspace.nodes, nodeId);
+    if (!target) return;
+    const ids = descendantIds(nodeId, workspace.nodes);
+    const fallbackId = target.parentId && !ids.has(target.parentId)
+      ? target.parentId
+      : workspace.nodes.find((node) => !ids.has(node.id) && node.parentId === null)?.id ?? "";
+    setWorkspace((current) => ({
+      ...current,
+      nodes: current.nodes
+        .filter((node) => !ids.has(node.id))
+        .map((node) =>
+          node.id === target.parentId
+            ? { ...node, childrenCount: Math.max(0, node.childrenCount - 1) }
+            : node,
+        ),
+      edges: current.edges.filter((edge) => !ids.has(edge.source) && !ids.has(edge.target)),
+      activeNodeId: fallbackId,
+    }));
+    if (workspace.nodes.some((node) => ids.has(node.id) && node.globalConceptId)) {
+      setGlobalConcepts((current) => {
+        const next = current
+          .map((concept) => ({
+            ...concept,
+            instances: concept.instances.filter((instance) => !ids.has(instance.nodeId)),
+          }))
+          .filter((concept) => concept.instances.length > 0);
+        localStorage.setItem(GLOBAL_CONCEPTS_KEY, JSON.stringify(next));
+        return next;
+      });
+    }
+    setSelectedId(fallbackId);
+    setInspectorOpen(Boolean(fallbackId));
+    setNodeMenu(null);
+    setDeleteNodeId(null);
+    if (!fallbackId) {
+      setConversations((current) => {
+        const next = current.filter((conversation) => conversation.id !== workspace.id);
+        localStorage.setItem(CONVERSATIONS_KEY, JSON.stringify(next));
+        return next;
+      });
+    }
+    notify(ids.size > 1 ? `已删除节点和 ${ids.size - 1} 个分支` : "已删除节点");
+  };
+  const openRenameNode = (nodeId: string) => {
+    const node = getNode(workspace.nodes, nodeId);
+    if (!node) return;
+    setRenameNodeId(nodeId);
+    setRenameValue(node.title);
+    setNodeMenu(null);
+  };
+  const commitRenameNode = () => {
+    if (!renameNodeId || !renameValue.trim()) return;
+    updateNode(renameNodeId, { title: renameValue.trim() });
+    setRenameNodeId(null);
+    setRenameValue("");
   };
   const updateNode = (id: string, patch: Partial<ConversationNode>) =>
     setWorkspace((current) => ({
@@ -1357,7 +1434,7 @@ function App() {
     : undefined;
 
   return (
-    <div className="mycelium-app">
+    <div className="mycelium-app" onContextMenu={(event) => event.preventDefault()}>
       <header className="mycelium-topbar">
         <div className="mycelium-brand">
           <span className="brand-glyph">
@@ -1852,6 +1929,15 @@ function App() {
                   onNodesChange={onFlowNodesChange}
                   onEdgesChange={onFlowEdgesChange}
                   onNodeClick={(_, node) => selectNode(node.id)}
+                  onNodeContextMenu={(event, node) => {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    setNodeMenu({
+                      nodeId: node.id,
+                      x: Math.min(event.clientX, window.innerWidth - 238),
+                      y: Math.min(event.clientY, window.innerHeight - 172),
+                    });
+                  }}
                   fitView
                   fitViewOptions={{ padding: 0.18 }}
                   nodesConnectable={false}
@@ -1973,6 +2059,34 @@ function App() {
                 </div>
               </div>
             </div>
+          </section>
+        </div>
+      ) : null}
+      {nodeMenu ? (
+        <div className="node-context-menu" style={{ left: nodeMenu.x, top: nodeMenu.y }} onMouseDown={(event) => event.stopPropagation()} onContextMenu={(event) => event.preventDefault()}>
+          <button type="button" onClick={() => { selectNode(nodeMenu.nodeId); setNodeMenu(null); }}><MessageCircle size={13} aria-hidden="true" /> 打开节点</button>
+          <button type="button" onClick={() => openRenameNode(nodeMenu.nodeId)}><Pencil size={13} aria-hidden="true" /> 重命名</button>
+          <div className="node-context-separator" />
+          <button type="button" className="is-danger" onClick={() => { setDeleteNodeId(nodeMenu.nodeId); setNodeMenu(null); }}><Trash2 size={13} aria-hidden="true" /> 删除节点及其分支</button>
+        </div>
+      ) : null}
+      {renameNodeId ? (
+        <div className="node-dialog-overlay" onMouseDown={(event) => { if (event.target === event.currentTarget) setRenameNodeId(null); }}>
+          <section className="node-dialog" role="dialog" aria-modal="true">
+            <span className="eyebrow">NODE LABEL</span>
+            <h3>重命名节点</h3>
+            <input autoFocus value={renameValue} onChange={(event) => setRenameValue(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter") commitRenameNode(); if (event.key === "Escape") setRenameNodeId(null); }} />
+            <div className="node-dialog-actions"><button type="button" onClick={() => setRenameNodeId(null)}>取消</button><button type="button" className="is-primary" onClick={commitRenameNode}>保存</button></div>
+          </section>
+        </div>
+      ) : null}
+      {deleteNodeId ? (
+        <div className="node-dialog-overlay" onMouseDown={(event) => { if (event.target === event.currentTarget) setDeleteNodeId(null); }}>
+          <section className="node-dialog danger" role="alertdialog" aria-modal="true">
+            <span className="eyebrow">DELETE NODE</span>
+            <h3>删除节点及其分支？</h3>
+            <p>该节点下面的所有学习分支、边和当前会话关系都会被删除。</p>
+            <div className="node-dialog-actions"><button type="button" onClick={() => setDeleteNodeId(null)}>取消</button><button type="button" className="is-danger" onClick={() => deleteNode(deleteNodeId)}>删除</button></div>
           </section>
         </div>
       ) : null}
