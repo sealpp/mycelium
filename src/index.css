@@ -909,12 +909,6 @@ kbd {
 .message-card.kind-evidence .message-kind {
   color: var(--amber);
 }
-.mastery {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  color: var(--green);
-}
 .message-card h2 {
   margin: 10px 0 7px;
   color: #eef4f8;
@@ -980,26 +974,6 @@ kbd {
 .answer-actions button:hover {
   border-color: var(--cyan);
   color: white;
-}
-.waiting-card {
-  display: flex;
-  align-items: flex-start;
-  gap: 10px;
-  padding: 12px;
-  border: 1px dashed rgba(181, 154, 255, 0.45);
-  border-radius: 9px;
-  background: rgba(52, 38, 85, 0.22);
-  color: var(--violet);
-}
-.waiting-card strong {
-  display: block;
-  color: #e8ddff;
-  font-size: 11px;
-}
-.waiting-card p {
-  margin: 4px 0 0;
-  color: #9f91be;
-  font-size: 10px;
 }
 .approval-card {
   margin: 12px 0;
@@ -1372,11 +1346,6 @@ kbd {
     rgba(64, 48, 24, 0.94),
     rgba(30, 26, 19, 0.96)
   );
-}
-.conversation-graph-node.is-mastered {
-  box-shadow:
-    0 0 0 1px rgba(98, 227, 152, 0.22),
-    0 0 22px rgba(98, 227, 152, 0.12);
 }
 .graph-handle {
   width: 7px !important;
@@ -1793,10 +1762,6 @@ kbd {
 .branch-row svg:first-child {
   opacity: 0.7;
 }
-.message-meta > span:not(:first-child):not(.mastery) {
-  opacity: 0.45;
-}
-
 @keyframes ambient-breathe {
   from {
     transform: scale(1);

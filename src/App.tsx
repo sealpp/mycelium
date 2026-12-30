@@ -163,6 +163,7 @@ const emptyNode: ConversationNode = {
 function ConversationGraphNode({ data }: NodeProps<GraphNode>) {
   const meta = kindMeta[data.node.kind];
   const Icon = meta.icon;
+  const isEmpty = !(data.node.messages ?? []).length && !data.node.body.trim();
   return (
     <div
       className={[
@@ -187,16 +188,22 @@ function ConversationGraphNode({ data }: NodeProps<GraphNode>) {
         <Icon size={12} aria-hidden="true" /> {meta.label}
         <span>L{data.node.depth}</span>
       </div>
-      <strong>{data.node.title}</strong>
-      <p>{data.node.excerpt}</p>
-      <div className="graph-node-foot">
-        <span>{data.node.status === "mastered" ? "answered" : data.node.status}</span>
-        {data.node.childrenCount ? (
-          <span>
-            <GitBranch size={11} aria-hidden="true" /> {data.node.childrenCount}
-          </span>
-        ) : null}
-      </div>
+      {data.node.title ? <strong>{data.node.title}</strong> : null}
+      {data.node.excerpt ? <p>{data.node.excerpt}</p> : null}
+      {isEmpty ? (
+        <div className="graph-node-empty-state" aria-label="空节点">
+          <span className="empty-node-pulse" />
+        </div>
+      ) : (
+        <div className="graph-node-foot">
+          <span>{data.node.status === "mastered" ? "answered" : data.node.status}</span>
+          {data.node.childrenCount ? (
+            <span>
+              <GitBranch size={11} aria-hidden="true" /> {data.node.childrenCount}
+            </span>
+          ) : null}
+        </div>
+      )}
       <Handle
         type="source"
         position={Position.Right}
@@ -262,7 +269,6 @@ function buildGraphEdges(edges: ConversationEdge[]): Edge[] {
     id: edge.id,
     source: edge.source,
     target: edge.target,
-    label: edge.label,
     type: "smoothstep",
     markerEnd: { type: MarkerType.ArrowClosed, color: "#526884" },
     style: { stroke: "#455a75", strokeWidth: 1.25 },
@@ -981,6 +987,7 @@ function App() {
       activeNodeId: id,
     }));
     setSelectedId(id);
+    setInspectorOpen(true);
     return id;
   };
   const handlePassageSelection = (
@@ -1006,19 +1013,12 @@ function App() {
     if (!source) return;
     createNode(
       "question",
-      compactTitle(selectedPassage.text),
-      "围绕这段回答继续探索：\n\n" + selectedPassage.text,
+      "",
+      "",
       source.id,
       "user",
       "open",
-      [
-        {
-          id: "message-" + Date.now(),
-          role: "user",
-          text: "围绕这段回答继续探索：\n\n" + selectedPassage.text,
-          createdAt: Date.now(),
-        },
-      ],
+      [],
       selectedPassage.text,
     );
     setSelectedPassage(null);
@@ -1249,8 +1249,8 @@ function App() {
     if (!node.threadId || !node.turnId) {
       createNode(
         "question",
-        "从这段回答继续分叉",
-        "请从这段回答中的一个新概念继续解释。",
+        "",
+        "",
         node.id,
       );
       notify("已从回答创建阅读分支");
@@ -1294,8 +1294,8 @@ function App() {
       if (!childThreadId) throw new Error("Codex 没有返回新的 threadId");
       const childId = createNode(
         "question",
-        "从这段回答继续分叉",
-        "从当前回答中选择一个概念或问题继续探索。",
+        "",
+        "",
         node.id,
       );
       updateNode(childId, { threadId: childThreadId });
@@ -1308,8 +1308,8 @@ function App() {
     } catch {
       createNode(
         "question",
-        "从这段回答继续分叉",
-        "请从这段回答中的一个新概念继续解释。",
+        "",
+        "",
         node.id,
       );
       notify("Codex fork 不可用，已创建本地阅读分支");
@@ -1802,16 +1802,6 @@ function App() {
                   <AlertCircle size={15} aria-hidden="true" />
                   <span>{runtimeWarning}</span>
                   <button type="button" onClick={() => { setComposer(lastPrompt); window.setTimeout(() => composerRef.current?.focus(), 0); }}>放回输入框</button>
-                </div>
-              ) : null}
-              {selected.kind === "question" &&
-              selected.status !== "answered" ? (
-                <div className="waiting-card">
-                  <CircleHelp size={16} aria-hidden="true" />
-                  <div>
-                    <strong>这个分支还没有回答</strong>
-                    <p>向 Codex 发送问题后，回答会成为它的子节点。</p>
-                  </div>
                 </div>
               ) : null}
             </div>
