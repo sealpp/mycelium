@@ -15,7 +15,6 @@ import {
   Bookmark,
   BookmarkCheck,
   Check,
-  ChevronDown,
   CircleHelp,
   Code2,
   Copy,
@@ -82,6 +81,15 @@ const GLOBAL_CONCEPTS_KEY = "mycelium.global-concepts.v1";
 const makeId = (prefix: string) => `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 
 type TauriWindow = Window & { __TAURI_INTERNALS__?: unknown };
+type WorkspaceView = "graph" | "conversation";
+
+const providerCatalog = [
+  { id: "codex", name: "Codex", detail: "Codex app-server", status: "primary" },
+  { id: "claude", name: "Claude", detail: "等待接入", status: "unavailable" },
+  { id: "opencode", name: "OpenCode", detail: "等待接入", status: "unavailable" },
+  { id: "pi", name: "Pi", detail: "等待接入", status: "unavailable" },
+  { id: "deepseek", name: "DeepSeek", detail: "等待接入", status: "unavailable" },
+] as const;
 
 async function invokeTauri<T>(
   command: string,
@@ -279,6 +287,10 @@ function App() {
     "offline" | "connecting" | "connected"
   >("offline");
   const [runtimeProbeDone, setRuntimeProbeDone] = useState(false);
+  const [workspaceView, setWorkspaceView] = useState<WorkspaceView>("graph");
+  const [inspectorOpen, setInspectorOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [selectedModel, setSelectedModel] = useState(() => localStorage.getItem("mycelium.model.v1") ?? "auto");
   const [toast, setToast] = useState<string | null>(null);
   const [selectedPassage, setSelectedPassage] = useState<{
     text: string;
@@ -449,11 +461,7 @@ function App() {
   const activeProject = projects.find(
     (project) => project.id === workspace.projectId,
   );
-  const [expandedProjects, setExpandedProjects] = useState<string[]>([]);
   const [recentLimit, setRecentLimit] = useState(12);
-  const [conversationLimits, setConversationLimits] = useState<
-    Record<string, number>
-  >({});
   const recentScrollRef = useRef<HTMLDivElement>(null);
 
   const saveProjects = (next: ProjectRecord[]) => {
@@ -468,20 +476,15 @@ function App() {
     const next = createEmptyWorkspace(project.id, project.title, project.cwd);
     setWorkspace(next);
     setSelectedId("");
+    setInspectorOpen(false);
     setComposer("");
     setRuntimeWarning(null);
     setRuntimeStatus("offline");
     autoConnectedProject.current = "";
     setSearchQuery("");
-    setExpandedProjects((current) =>
-      current.includes(project.id) ? current : [...current, project.id],
-    );
     window.setTimeout(() => composerRef.current?.focus(), 60);
   };
   const chooseProject = (project: ProjectRecord) => {
-    setExpandedProjects((current) =>
-      current.includes(project.id) ? current : [...current, project.id],
-    );
     const latest = conversations
       .filter((conversation) => conversation.projectId === project.id)
       .sort((a, b) => b.updatedAt - a.updatedAt)[0];
@@ -497,6 +500,7 @@ function App() {
     setSelectedId(conversation.workspace.activeNodeId);
     setRuntimeStatus("offline");
     setComposer("");
+    setInspectorOpen(false);
   };
   const startEmptySession = () => {
     if (activeProject) newConversation(activeProject);
@@ -591,10 +595,12 @@ function App() {
     setRuntimeStatus("connecting");
     try {
       const isTauri = Boolean((window as TauriWindow).__TAURI_INTERNALS__);
+      localStorage.setItem("mycelium.model.v1", selectedModel);
       const payload = isTauri
         ? await invokeTauri<{ threadId?: string }>("codex_start", {
             cwd: workspace.cwd,
             threadId: workspace.activeThreadId || null,
+            model: selectedModel === "auto" ? null : selectedModel,
           })
         : await (async () => {
             const response = await fetch("/api/codex/start", {
@@ -606,6 +612,7 @@ function App() {
               body: JSON.stringify({
                 cwd: workspace.cwd,
                 threadId: workspace.activeThreadId || undefined,
+                model: selectedModel === "auto" ? undefined : selectedModel,
               }),
             });
             if (!response.ok) throw new Error("Codex app-server unavailable");
@@ -643,6 +650,7 @@ function App() {
   }, [workspace.projectId, workspace.cwd, runtimeStatus, runtimeProbeDone]);
   const selectNode = (id: string) => {
     setSelectedId(id);
+    setInspectorOpen(true);
     setWorkspace((current) => ({ ...current, activeNodeId: id }));
   };
   const updateNode = (id: string, patch: Partial<ConversationNode>) =>
@@ -1389,7 +1397,7 @@ function App() {
           type="button"
           className="icon-button"
           aria-label="设置"
-          onClick={() => notify("设置会在 Codex bridge 接入后开放")}
+          onClick={() => setSettingsOpen(true)}
         >
           <Settings2 size={16} aria-hidden="true" />
         </button>
@@ -1414,12 +1422,6 @@ function App() {
         {sidebarView === "projects" ? (
           <div className="sidebar-scroll project-view">
             {projects.map((project) => {
-              const expanded = expandedProjects.includes(project.id);
-              const children = conversations
-                .filter((conversation) => conversation.projectId === project.id)
-                .sort((a, b) => b.updatedAt - a.updatedAt);
-              const limit = conversationLimits[project.id] ?? 4;
-              const visible = children.slice(0, limit);
               return (
                 <div className="project-section" key={project.id}>
                   <div
@@ -1429,24 +1431,6 @@ function App() {
                         : "project-nav-row"
                     }
                   >
-                    <button
-                      type="button"
-                      className="project-expand"
-                      onClick={() =>
-                        setExpandedProjects((current) =>
-                          current.includes(project.id)
-                            ? current.filter((id) => id !== project.id)
-                            : [...current, project.id],
-                        )
-                      }
-                      aria-label={expanded ? "收起项目" : "展开项目"}
-                    >
-                      <ChevronDown
-                        size={14}
-                        className={expanded ? "chevron-open" : ""}
-                        aria-hidden="true"
-                      />
-                    </button>
                     <button
                       type="button"
                       className="project-name"
@@ -1459,57 +1443,11 @@ function App() {
                       type="button"
                       className="project-new"
                       onClick={() => newConversation(project)}
-                      aria-label="新建对话"
+                      aria-label="在项目中创建图"
                     >
                       <Plus size={14} aria-hidden="true" />
                     </button>
                   </div>
-                  {expanded ? (
-                    <div className="project-conversations">
-                      {visible.map((conversation) => (
-                        <button
-                          type="button"
-                          key={conversation.id}
-                          className={
-                            conversation.id === workspace.id
-                              ? "conversation-row is-active"
-                              : "conversation-row"
-                          }
-                          onClick={() => restoreConversation(conversation)}
-                        >
-                          <MessageCircle size={13} aria-hidden="true" />
-                          <span>{conversation.title}</span>
-                        </button>
-                      ))}
-                      {children.length > limit && limit <= 4 ? (
-                        <button
-                          type="button"
-                          className="sidebar-more"
-                          onClick={() =>
-                            setConversationLimits((current) => ({
-                              ...current,
-                              [project.id]: limit + 4,
-                            }))
-                          }
-                        >
-                          显示更多
-                        </button>
-                      ) : children.length > 4 && limit > 4 ? (
-                        <button
-                          type="button"
-                          className="sidebar-more"
-                          onClick={() =>
-                            setConversationLimits((current) => ({
-                              ...current,
-                              [project.id]: 4,
-                            }))
-                          }
-                        >
-                          收起
-                        </button>
-                      ) : null}
-                    </div>
-                  ) : null}
                 </div>
               );
             })}
@@ -1632,7 +1570,7 @@ function App() {
             ))}
           </div>
         ) : null}
-        <div className="conversation-body">
+        <div className={["conversation-body", workspaceView === "graph" ? "is-graph-first" : "", inspectorOpen ? "is-inspector-open" : ""].join(" ")}>
           <section className="chat-panel" aria-label="Codex 对话">
             <div className="chat-panel-header">
               <div>
@@ -1851,6 +1789,20 @@ function App() {
               <div className="graph-panel-tabs">
                 <button
                   type="button"
+                  className={workspaceView === "graph" ? "is-active" : ""}
+                  onClick={() => setWorkspaceView("graph")}
+                >
+                  <Network size={14} aria-hidden="true" /> 图
+                </button>
+                <button
+                  type="button"
+                  className={workspaceView === "conversation" ? "is-active" : ""}
+                  onClick={() => { setWorkspaceView("conversation"); setInspectorOpen(true); }}
+                >
+                  <MessageCircle size={14} aria-hidden="true" /> 对话
+                </button>
+                <button
+                  type="button"
                   className={graphView === "map" ? "is-active" : ""}
                   onClick={() => setGraphView("map")}
                 >
@@ -1883,7 +1835,13 @@ function App() {
               {workspace.nodes.length === 0 ? (
                 <div className="graph-empty">
                   <Network size={28} aria-hidden="true" />
-                  <span>项目选择后，分支图会在这里展开</span>
+                  <strong>从图的中心开始</strong>
+                  <span>先创建根问题，后续回答和分支都会沿着图展开</span>
+                  {workspace.projectId ? (
+                    <button type="button" onClick={() => { setWorkspaceView("conversation"); setInspectorOpen(true); }}>
+                      <Plus size={14} aria-hidden="true" /> 创建根问题
+                    </button>
+                  ) : null}
                 </div>
               ) : graphView === "map" ? (
                 <ReactFlow
@@ -1968,6 +1926,54 @@ function App() {
           >
             <X size={13} aria-hidden="true" />
           </button>
+        </div>
+      ) : null}
+      {settingsOpen ? (
+        <div className="provider-overlay" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setSettingsOpen(false); }}>
+          <section className="provider-panel" role="dialog" aria-modal="true" aria-label="Provider 设置">
+            <header className="provider-panel-header">
+              <div>
+                <span className="eyebrow">AGENT HOST</span>
+                <h2>Provider 与项目</h2>
+                <p>管理可用 Agent、模型和当前工作区能力</p>
+              </div>
+              <button type="button" className="icon-button" aria-label="关闭设置" onClick={() => setSettingsOpen(false)}><X size={16} aria-hidden="true" /></button>
+            </header>
+            <div className="provider-panel-scroll">
+              <div className="provider-section">
+                <div className="provider-section-heading"><strong>Providers</strong><span>{runtimeStatus === "connected" ? "1 active" : "offline"}</span></div>
+                <div className="provider-list">
+                  {providerCatalog.map((provider) => {
+                    const active = provider.id === "codex" && runtimeStatus === "connected";
+                    return (
+                      <div className={"provider-row " + (active ? "is-active" : "")} key={provider.id}>
+                        <span className={"provider-mark provider-" + provider.id}>{provider.name.slice(0, 1)}</span>
+                        <div className="provider-row-copy"><strong>{provider.name}</strong><small>{provider.id === "codex" ? (active ? "Codex app-server 已连接" : "Codex app-server") : provider.detail}</small></div>
+                        <span className={"provider-state " + (active ? "is-active" : "")}>{active ? "已连接" : provider.status === "primary" ? "未连接" : "未接入"}</span>
+                        {provider.id === "codex" ? <button type="button" className="provider-connect" onClick={() => void connectCodex()}>{active ? "刷新" : "连接"}</button> : null}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+              <div className="provider-section">
+                <div className="provider-section-heading"><strong>Codex model</strong><span>当前 thread</span></div>
+                <select className="model-select" value={selectedModel} onChange={(event) => { setSelectedModel(event.target.value); localStorage.setItem("mycelium.model.v1", event.target.value); }}>
+                  <option value="auto">自动 · 由 Codex 配置决定</option>
+                  <option value="sub2api/gpt-6.3-astra">GPT-6.3 Astra · sub2api</option>
+                  <option value="sub2api/gpt-6.2-astra">GPT-6.2 Astra · sub2api</option>
+                </select>
+                <small className="provider-note">新 thread 会使用这里的模型偏好，恢复已有 thread 时沿用 Codex thread 配置。</small>
+              </div>
+              <div className="provider-section">
+                <div className="provider-section-heading"><strong>当前项目</strong><span>{activeProject?.title ?? "未选择"}</span></div>
+                <div className="project-context-card">
+                  <div><FolderOpen size={15} aria-hidden="true" /><span>{workspace.cwd || "选择一个项目目录开始"}</span></div>
+                  <div className="capability-row"><span>workspace</span><span>tools</span><span>approval</span><span>{currentScope?.mode ?? "workspace"}</span></div>
+                </div>
+              </div>
+            </div>
+          </section>
         </div>
       ) : null}
       <AnimatePresence>

@@ -191,7 +191,12 @@ export function codexApiMiddleware(): (
         if (req.method === "POST" && url.pathname === "/api/codex/start") {
           await client.start();
           const requestedThreadId = text(body.threadId);
-          const result = requestedThreadId ? await client.resumeThread(requestedThreadId) : await client.startThread({ cwd: text(body.cwd) || process.cwd() });
+          const result = requestedThreadId
+            ? await client.resumeThread(requestedThreadId)
+            : await client.startThread({
+                cwd: text(body.cwd) || process.cwd(),
+                ...(text(body.model) ? { model: text(body.model) } : {}),
+              });
           activeThreadId =
             text(object(object(result).thread).id) || text(object(result).id);
           return respond(res, 200, {
@@ -211,6 +216,7 @@ export function codexApiMiddleware(): (
                 ? await client.resumeThread(requestedThreadId)
                 : await client.startThread({
                     cwd: text(body.cwd) || process.cwd(),
+                    ...(text(body.model) ? { model: text(body.model) } : {}),
                   });
             activeThreadId =
               text(object(object(result).thread).id) ||
