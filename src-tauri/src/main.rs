@@ -17,6 +17,7 @@ struct RunningCodex {
     stdout: BufReader<ChildStdout>,
     next_id: u64,
     thread_id: Option<String>,
+    cwd: String,
 }
 
 impl Drop for RunningCodex {
@@ -94,6 +95,7 @@ struct CodexStatus {
 #[serde(rename_all = "camelCase")]
 struct CodexStartResult {
     thread_id: String,
+    recovered: bool,
 }
 
 #[derive(Serialize)]
@@ -111,6 +113,7 @@ struct CodexTurnResult {
     thread_id: String,
     turn_id: Option<String>,
     evidence: Vec<CodexEvidence>,
+    recovered: bool,
 }
 
 fn value_string(value: &Value, key: &str) -> Option<String> {
@@ -119,6 +122,10 @@ fn value_string(value: &Value, key: &str) -> Option<String> {
 
 fn nested_id(value: &Value) -> Option<String> {
     value_string(value, "id").or_else(|| value.get("thread").and_then(|thread| value_string(thread, "id")))
+}
+
+fn is_active_writer_error(error: &str) -> bool {
+    error.to_lowercase().contains("already has an active writer")
 }
 
 fn evidence_from_item(item: &Value) -> Option<CodexEvidence> {
@@ -139,6 +146,7 @@ fn evidence_from_item(item: &Value) -> Option<CodexEvidence> {
 }
 
 impl RunningCodex {
+    fn cwd_for_thread(&self) -> String { self.cwd.clone() }
     fn send(&mut self, method: &str, params: Value) -> Result<Value, String> {
         let id = self.next_id;
         self.next_id += 1;
@@ -228,7 +236,7 @@ impl RunningCodex {
                 if value_string(params, "threadId").as_deref() == Some(thread_id) { turn_id = turn_id.or_else(|| value_string(params, "turnId")).or_else(|| params.get("turn").and_then(|turn| value_string(turn, "id"))); break; }
             }
         }
-        Ok(CodexTurnResult { answer, thread_id: thread_id.to_owned(), turn_id, evidence })
+        Ok(CodexTurnResult { answer, thread_id: thread_id.to_owned(), turn_id, evidence, recovered: false })
     }
 }
 
@@ -260,7 +268,7 @@ fn start_process(cwd: &str) -> Result<RunningCodex, String> {
     let mut child = command.spawn().map_err(|error| format!("无法启动 Codex app-server ({binary}): {error}"))?;
     let stdin = child.stdin.take().ok_or_else(|| "Codex stdin 不可用".to_owned())?;
     let stdout = child.stdout.take().ok_or_else(|| "Codex stdout 不可用".to_owned())?;
-    Ok(RunningCodex { child, stdin, stdout: BufReader::new(stdout), next_id: 1, thread_id: None })
+    Ok(RunningCodex { child, stdin, stdout: BufReader::new(stdout), next_id: 1, thread_id: None, cwd: cwd.to_owned() })
 }
 
 #[tauri::command]
@@ -277,14 +285,14 @@ fn codex_status(state: State<'_, Arc<CodexState>>) -> CodexStatus {
 #[tauri::command(rename_all = "camelCase")]
 async fn codex_start(cwd: String, thread_id: Option<String>, model: Option<String>, state: State<'_, Arc<CodexState>>) -> Result<CodexStartResult, String> {
     let state = state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || { let mut process = start_process(&cwd)?; process.initialize()?; let result = match thread_id.as_deref() { Some(thread_id) if !thread_id.is_empty() => process.send("thread/resume", json!({ "threadId": thread_id, "excludeTurns": true }))?, _ => { let mut params = json!({ "cwd": cwd }); if let Some(model) = model.filter(|value| !value.is_empty() && value != "auto") { params["model"] = Value::String(model); } process.send("thread/start", params)? } }; let thread_id = nested_id(&result).ok_or_else(|| "Codex 没有返回 threadId".to_owned())?; process.thread_id = Some(thread_id.clone()); *state.process.lock().map_err(|_| "Codex state lock poisoned".to_owned())? = Some(process); Ok(CodexStartResult { thread_id }) }).await.map_err(|error| format!("Codex 启动任务失败: {error}"))?
+    tauri::async_runtime::spawn_blocking(move || { let mut process = start_process(&cwd)?; process.initialize()?; let mut recovered = false; let result = match thread_id.as_deref() { Some(thread_id) if !thread_id.is_empty() => match process.send("thread/resume", json!({ "threadId": thread_id, "excludeTurns": true })) { Ok(result) => result, Err(error) if is_active_writer_error(&error) => { recovered = true; let mut params = json!({ "cwd": cwd }); if let Some(model) = model.filter(|value| !value.is_empty() && value != "auto") { params["model"] = Value::String(model); } process.send("thread/start", params)? }, Err(error) => return Err(error) }, _ => { let mut params = json!({ "cwd": cwd }); if let Some(model) = model.filter(|value| !value.is_empty() && value != "auto") { params["model"] = Value::String(model); } process.send("thread/start", params)? } }; let thread_id = nested_id(&result).ok_or_else(|| "Codex 没有返回 threadId".to_owned())?; process.thread_id = Some(thread_id.clone()); *state.process.lock().map_err(|_| "Codex state lock poisoned".to_owned())? = Some(process); Ok(CodexStartResult { thread_id, recovered }) }).await.map_err(|error| format!("Codex 启动任务失败: {error}"))?
 }
 
 #[tauri::command(rename_all = "camelCase")]
 async fn codex_turn(thread_id: String, prompt: String, state: State<'_, Arc<CodexState>>) -> Result<CodexTurnResult, String> {
     let state = state.inner().clone();
     let approval = state.approval.clone();
-    tauri::async_runtime::spawn_blocking(move || { let mut process = state.process.lock().map_err(|_| "Codex state lock poisoned".to_owned())?.take().ok_or_else(|| "Codex 尚未连接".to_owned())?; let result = process.turn(&thread_id, &prompt, approval); *state.process.lock().map_err(|_| "Codex state lock poisoned".to_owned())? = Some(process); result }).await.map_err(|error| format!("Codex turn 任务失败: {error}"))?
+    tauri::async_runtime::spawn_blocking(move || { let mut process = state.process.lock().map_err(|_| "Codex state lock poisoned".to_owned())?.take().ok_or_else(|| "Codex 尚未连接".to_owned())?; let result = match process.turn(&thread_id, &prompt, approval.clone()) { Ok(result) => result, Err(error) if is_active_writer_error(&error) => { let fresh = process.send("thread/start", json!({ "cwd": process.cwd_for_thread() })); let fresh = fresh?; let fresh_id = nested_id(&fresh).ok_or_else(|| "Codex 没有返回新的 threadId".to_owned())?; let mut retry = process.turn(&fresh_id, &prompt, approval)?; retry.thread_id = fresh_id; retry.recovered = true; retry }, Err(error) => return Err(error) }; *state.process.lock().map_err(|_| "Codex state lock poisoned".to_owned())? = Some(process); Ok(result) }).await.map_err(|error| format!("Codex turn 任务失败: {error}"))?
 }
 
 #[tauri::command]

@@ -297,15 +297,26 @@ function compactTitle(value: string, maxLength = 42): string {
     : firstSentence.slice(0, maxLength - 1).trimEnd() + "…";
 }
 
-function buildCodexPrompt(prompt: string, scope: ProjectScope | null): string {
+function buildCodexPrompt(prompt: string, scope: ProjectScope | null, memory: ConversationNode[] = []): string {
   if (!scope) return prompt;
   const roots = scope.allowedRoots.filter(Boolean);
+  const memoryText = memory
+    .slice(-4)
+    .map((node) => {
+      const recent = (node.messages ?? [])
+        .slice(-2)
+        .map((message) => `${message.role}: ${message.text.slice(0, 420)}`)
+        .join("\n");
+      return `${node.kind} · ${node.title}\n${recent || node.excerpt}`;
+    })
+    .join("\n\n");
   const context = [
     "[Mycelium context]",
     `Primary workspace: ${scope.cwd || "unspecified"}`,
     roots.length > 1 ? `Comparison roots: ${roots.join(" | ")}` : "",
     scope.mode === "read-only" ? "Mode: read-only. Do not modify files." : "",
     scope.mode === "comparison" ? "Mode: comparison. Keep conclusions tied to the named roots." : "",
+    memoryText ? `[Mycelium memory]\n${memoryText}` : "",
   ].filter(Boolean).join("\n");
   return `${context}\n\n${prompt}`;
 }
@@ -632,7 +643,7 @@ function App() {
       const isTauri = Boolean((window as TauriWindow).__TAURI_INTERNALS__);
       localStorage.setItem("mycelium.model.v1", selectedModel);
       const payload = isTauri
-        ? await invokeTauri<{ threadId?: string }>("codex_start", {
+        ? await invokeTauri<{ threadId?: string; recovered?: boolean }>("codex_start", {
             cwd: workspace.cwd,
             threadId: workspace.activeThreadId || null,
             model: selectedModel === "auto" ? null : selectedModel,
@@ -651,7 +662,7 @@ function App() {
               }),
             });
             if (!response.ok) throw new Error("Codex app-server unavailable");
-            return response.json() as Promise<{ threadId?: string }>;
+            return response.json() as Promise<{ threadId?: string; recovered?: boolean }>;
           })();
       setWorkspace((current) => ({
         ...current,
@@ -659,7 +670,7 @@ function App() {
         activeThreadId: payload.threadId ?? current.activeThreadId,
       }));
       setRuntimeStatus("connected");
-      notify("Codex 已连接，后续问题会在同一 workspace 中继续");
+      notify(payload.recovered ? "原 Codex thread 正在被其它客户端使用，已切换到新的执行 thread，Mycelium 图记忆保留" : "Codex 已连接，后续问题会在同一 workspace 中继续");
       return payload.threadId ?? workspace.activeThreadId ?? null;
     } catch (error) {
       setRuntimeStatus("offline");
@@ -1106,7 +1117,7 @@ function App() {
       });
     setBusy(true);
     setRuntimeStatus("connecting");
-    const agentPrompt = buildCodexPrompt(text, selected.scope ?? workspace.scope);
+    const agentPrompt = buildCodexPrompt(text, selected.scope ?? workspace.scope, path);
     try {
       const isTauri = Boolean((window as TauriWindow).__TAURI_INTERNALS__);
       const payload = isTauri
@@ -1115,6 +1126,7 @@ function App() {
             threadId?: string;
             turnId?: string;
             evidence?: Array<{ kind?: string; title?: string; body?: string }>;
+            recovered?: boolean;
           }>("codex_turn", {
             threadId: workspace.activeThreadId || selected.threadId || "",
             prompt: agentPrompt,
@@ -1140,6 +1152,7 @@ function App() {
               threadId?: string;
               turnId?: string;
               evidence?: Array<{ kind?: string; title?: string; body?: string }>;
+              recovered?: boolean;
             }>;
           })();
       const answerPayload = payload as {
@@ -1147,6 +1160,7 @@ function App() {
         threadId?: string;
         turnId?: string;
         evidence?: Array<{ kind?: string; title?: string; body?: string }>;
+        recovered?: boolean;
       };
       const answerText = answerPayload.answer ?? "Codex 返回了空回答。";
       const runtimeFailure = answerPayload.evidence?.some((item) =>
@@ -1157,6 +1171,9 @@ function App() {
           ? "Codex 已返回回答，但本机 shell runtime 暂不可用。命令证据已保留，命令本身没有成功执行。"
           : null,
       );
+      if (answerPayload.recovered) {
+        notify("Codex 原 thread 已被其它 writer 占用，已为当前节点新建执行 thread");
+      }
       appendMessage(
         questionId,
         {

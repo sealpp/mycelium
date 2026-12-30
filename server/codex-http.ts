@@ -69,6 +69,12 @@ function eventTurnId(event: CodexAppServerEvent): string {
 type CodexEvidence = { kind: "command" | "file"; title: string; body: string };
 type PendingApproval = { requestId: string | number; method: string; params: JsonObject };
 
+function isActiveWriterError(error: unknown): boolean {
+  return (error instanceof Error ? error.message : String(error))
+    .toLowerCase()
+    .includes("already has an active writer");
+}
+
 function evidenceFromItem(value: unknown): CodexEvidence | null {
   const item = object(value);
   const type = text(item.type);
@@ -191,17 +197,29 @@ export function codexApiMiddleware(): (
         if (req.method === "POST" && url.pathname === "/api/codex/start") {
           await client.start();
           const requestedThreadId = text(body.threadId);
-          const result = requestedThreadId
-            ? await client.resumeThread(requestedThreadId)
-            : await client.startThread({
-                cwd: text(body.cwd) || process.cwd(),
-                ...(text(body.model) ? { model: text(body.model) } : {}),
-              });
+          let recovered = false;
+          let result;
+          try {
+            result = requestedThreadId
+              ? await client.resumeThread(requestedThreadId)
+              : await client.startThread({
+                  cwd: text(body.cwd) || process.cwd(),
+                  ...(text(body.model) ? { model: text(body.model) } : {}),
+                });
+          } catch (error) {
+            if (!requestedThreadId || !isActiveWriterError(error)) throw error;
+            recovered = true;
+            result = await client.startThread({
+              cwd: text(body.cwd) || process.cwd(),
+              ...(text(body.model) ? { model: text(body.model) } : {}),
+            });
+          }
           activeThreadId =
             text(object(object(result).thread).id) || text(object(result).id);
           return respond(res, 200, {
             thread: result,
             threadId: activeThreadId,
+            recovered,
           });
         }
         if (req.method === "POST" && url.pathname === "/api/codex/turn") {
@@ -211,13 +229,22 @@ export function codexApiMiddleware(): (
             !activeThreadId ||
             (requestedThreadId && requestedThreadId !== activeThreadId)
           ) {
-            const result =
-              requestedThreadId && !requestedThreadId.startsWith("thread-")
-                ? await client.resumeThread(requestedThreadId)
-                : await client.startThread({
-                    cwd: text(body.cwd) || process.cwd(),
-                    ...(text(body.model) ? { model: text(body.model) } : {}),
-                  });
+            let result;
+            try {
+              result =
+                requestedThreadId && !requestedThreadId.startsWith("thread-")
+                  ? await client.resumeThread(requestedThreadId)
+                  : await client.startThread({
+                      cwd: text(body.cwd) || process.cwd(),
+                      ...(text(body.model) ? { model: text(body.model) } : {}),
+                    });
+            } catch (error) {
+              if (!requestedThreadId || !isActiveWriterError(error)) throw error;
+              result = await client.startThread({
+                cwd: text(body.cwd) || process.cwd(),
+                ...(text(body.model) ? { model: text(body.model) } : {}),
+              });
+            }
             activeThreadId =
               text(object(object(result).thread).id) ||
               text(object(result).id) ||
@@ -225,16 +252,36 @@ export function codexApiMiddleware(): (
           }
           if (!activeThreadId)
             return respond(res, 500, { error: "Codex 没有返回 threadId" });
-          const pending = waitForTurn(client, activeThreadId);
-          await client.startTurn(activeThreadId, [
-            { type: "text", text: text(body.prompt) },
-          ]);
-          const result = await pending;
+          const runTurn = async (threadId: string) => {
+            const pending = waitForTurn(client, threadId);
+            await client.startTurn(threadId, [
+              { type: "text", text: text(body.prompt) },
+            ]);
+            return pending;
+          };
+          let recovered = false;
+          let result;
+          try {
+            result = await runTurn(activeThreadId);
+          } catch (error) {
+            if (!isActiveWriterError(error)) throw error;
+            recovered = true;
+            const fresh = await client.startThread({
+              cwd: text(body.cwd) || process.cwd(),
+              ...(text(body.model) ? { model: text(body.model) } : {}),
+            });
+            activeThreadId =
+              text(object(object(fresh).thread).id) ||
+              text(object(fresh).id);
+            if (!activeThreadId) throw new Error("Codex 没有返回新的 threadId");
+            result = await runTurn(activeThreadId);
+          }
           return respond(res, 200, {
             answer: result.answer,
             threadId: activeThreadId,
             turnId: result.turnId,
             evidence: result.evidence,
+            recovered,
           });
         }
         if (req.method === "POST" && url.pathname === "/api/codex/fork") {
