@@ -9,6 +9,10 @@ import {
   type MouseEvent,
 } from "react";
 import { AnimatePresence, motion } from "motion/react";
+import ReactMarkdown from "react-markdown";
+import remarkGfm from "remark-gfm";
+import remarkBreaks from "remark-breaks";
+import rehypeHighlight from "rehype-highlight";
 import {
   AlertCircle,
   ArrowRight,
@@ -166,7 +170,6 @@ function ConversationGraphNode({ data }: NodeProps<GraphNode>) {
         "kind-" + data.node.kind,
         data.selected ? "is-selected" : "",
         !data.inPath && !data.selected ? "is-dimmed" : "",
-        data.node.status === "mastered" ? "is-mastered" : "",
       ].join(" ")}
       role="button"
       tabIndex={0}
@@ -187,7 +190,7 @@ function ConversationGraphNode({ data }: NodeProps<GraphNode>) {
       <strong>{data.node.title}</strong>
       <p>{data.node.excerpt}</p>
       <div className="graph-node-foot">
-        <span>{data.node.status}</span>
+        <span>{data.node.status === "mastered" ? "answered" : data.node.status}</span>
         {data.node.childrenCount ? (
           <span>
             <GitBranch size={11} aria-hidden="true" /> {data.node.childrenCount}
@@ -203,6 +206,35 @@ function ConversationGraphNode({ data }: NodeProps<GraphNode>) {
   );
 }
 const graphNodeTypes = { conversation: ConversationGraphNode };
+
+function MarkdownMessage({
+  text,
+  onMouseUp,
+}: {
+  text: string;
+  onMouseUp?: (event: MouseEvent<HTMLDivElement>) => void;
+}) {
+  return (
+    <div className="markdown-body" onMouseUp={onMouseUp}>
+      <ReactMarkdown
+        remarkPlugins={[remarkGfm, remarkBreaks]}
+        rehypePlugins={[rehypeHighlight]}
+        components={{
+          a: ({ children, ...props }) => (
+            <a {...props} target="_blank" rel="noreferrer">
+              {children}
+            </a>
+          ),
+          img: ({ alt, ...props }) => (
+            <img {...props} alt={alt ?? ""} loading="lazy" />
+          ),
+        }}
+      >
+        {text}
+      </ReactMarkdown>
+    </div>
+  );
+}
 
 function buildGraphNodes(
   nodes: ConversationNode[],
@@ -357,9 +389,6 @@ function App() {
   const openBranches = workspace.nodes.filter(
     (node) => node.status === "open" || node.status === "working",
   );
-  const masteredCount = workspace.nodes.filter(
-    (node) => node.status === "mastered",
-  ).length;
   const conceptCandidates = (workspace.conceptCandidates ?? []).filter(
     (candidate) => candidate.state === "candidate",
   );
@@ -1710,24 +1739,22 @@ function App() {
                             ? "CODEX"
                             : "TOOL"}
                       </span>
-                      {selected.status === "mastered" ? (
-                        <span className="mastery">
-                          <Check size={11} aria-hidden="true" /> mastered
-                        </span>
-                      ) : null}
                     </div>
-                    <p
-                      onMouseUp={(event) =>
-                        handlePassageSelection(
-                          event,
-                          selected.id,
-                          message.id,
-                          message.role,
-                        )
-                      }
-                    >
-                      {message.text}
-                    </p>
+                    {message.role === "assistant" || message.role === "tool" ? (
+                      <MarkdownMessage
+                        text={message.text}
+                        onMouseUp={(event) =>
+                          handlePassageSelection(
+                            event,
+                            selected.id,
+                            message.id,
+                            message.role,
+                          )
+                        }
+                      />
+                    ) : (
+                      <p>{message.text}</p>
+                    )}
                     {message.role === "assistant" ? (
                       <div className="answer-actions">
                         <button
@@ -1735,20 +1762,6 @@ function App() {
                           onClick={() => void forkFromAnswer(selected)}
                         >
                           <GitBranch size={13} aria-hidden="true" /> 引出分支
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            updateNode(selected.id, {
-                              status:
-                                selected.status === "mastered"
-                                  ? "answered"
-                                  : "mastered",
-                            })
-                          }
-                        >
-                          <BookmarkCheck size={13} aria-hidden="true" />{" "}
-                          {selected.status === "mastered" ? "取消掌握" : "掌握"}
                         </button>
                       </div>
                     ) : null}
@@ -1984,7 +1997,7 @@ function App() {
                 <span className="live-dot" /> {workspace.nodes.length} nodes
               </span>
               <span>
-                {openBranches.length} open · {masteredCount} mastered
+                {openBranches.length} open
               </span>
             </div>
           </aside>
